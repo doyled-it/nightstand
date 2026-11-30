@@ -104,9 +104,8 @@ hidden folders are ignored), each with an `id` that is its path relative to
 `art.dir`. `ArtLibrary.eligible` lists the pieces that may rotate; `Rotation`
 (`rotation.py`) keeps the frame's place (current id, when it was shown, the last
 command's `seq`, and a 20-deep back stack) in `paths.state/rotation.json`, so a
-restart resumes rather than jumping. It advances when the hub's interval (this frame's own `rotate_minutes`, else the
-shared one) has
-passed since the last change, follows next/previous/show commands from
+restart resumes rather than jumping. It advances when the hub's interval (this
+frame's own `rotate_minutes`, else the shared one) has passed since the last change, follows next/previous/show commands from
 `art-control.json`, and never replays a command it already applied or one seen
 for the first time at startup. A command redraw bypasses quiet hours; scheduled
 rotation does not. The art redraw key is `("art", id, box)`, where `box` is the
@@ -202,8 +201,8 @@ identifying in any request (no name, email, address, or home location).
   else the local config, so a hub with no `frames` key or no entry for this frame
   behaves as before, another frame's entry never applies, a malformed `frames`
   value is ignored, and a bad entry key falls back for that key only.
-  `min_aspect` stays shared. This supersedes the old flat `/art/` autoindex sync. A command
-  carries an optional `frame`: the frame acts on it only when `frame` is absent or
+  `min_aspect` stays shared. This supersedes the old flat `/art/` autoindex sync.
+  A command carries an optional `frame`: the frame acts on it only when `frame` is absent or
   `null` (the compatible default, every frame) or equals this frame's own id
   (`[frame] id`, defaulting to the hostname), so a command aimed at one frame
   never moves another. The "Art index file" and "Art control file" contracts are

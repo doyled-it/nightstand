@@ -64,8 +64,8 @@ def fetch_control(
     different frame reads as no command, so it never moves this frame, while a
     command with no ``frame`` reaches every frame (the compatible default). The
     rotation settings follow this frame's own ``frames`` entry key by key, else the
-    shared ``settings``; ``min_aspect`` is always shared. Returns ``None`` for anything the frame
-    cannot use, which the caller treats as "no hub control, use the local config".
+    shared ``settings``; ``min_aspect`` is always shared. Returns ``None`` for
+    anything the frame cannot use, which the caller treats as "no hub control, use the local config".
     """
     doc = _get(client, host)
     if not isinstance(doc, dict):
