@@ -104,7 +104,8 @@ hidden folders are ignored), each with an `id` that is its path relative to
 `art.dir`. `ArtLibrary.eligible` lists the pieces that may rotate; `Rotation`
 (`rotation.py`) keeps the frame's place (current id, when it was shown, the last
 command's `seq`, and a 20-deep back stack) in `paths.state/rotation.json`, so a
-restart resumes rather than jumping. It advances when the hub's interval has
+restart resumes rather than jumping. It advances when the hub's interval (this frame's own `rotate_minutes`, else the
+shared one) has
 passed since the last change, follows next/previous/show commands from
 `art-control.json`, and never replays a command it already applied or one seen
 for the first time at startup. A command redraw bypasses quiet hours; scheduled
@@ -194,7 +195,14 @@ identifying in any request (no name, email, address, or home location).
   loop reads `art-control.json` each cycle for the rotation interval, which
   folders rotate, and the next/previous/show commands. Both are keyless
   same-origin GETs; a missing or bad file falls back to the local config and
-  changes nothing. This supersedes the old flat `/art/` autoindex sync. A command
+  changes nothing. `art-control.json` also carries an additive `frames` map,
+  `{"<frame id>": {"rotate_minutes", "folders_enabled"}}`. This frame reads only
+  its own entry (its id is `[frame] id`, the same id the command filter uses):
+  each key is taken from the entry when valid, else from the shared `settings`,
+  else the local config, so a hub with no `frames` key or no entry for this frame
+  behaves as before, another frame's entry never applies, a malformed `frames`
+  value is ignored, and a bad entry key falls back for that key only.
+  `min_aspect` stays shared. This supersedes the old flat `/art/` autoindex sync. A command
   carries an optional `frame`: the frame acts on it only when `frame` is absent or
   `null` (the compatible default, every frame) or equals this frame's own id
   (`[frame] id`, defaulting to the hostname), so a command aimed at one frame

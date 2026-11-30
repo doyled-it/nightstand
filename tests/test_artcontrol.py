@@ -202,3 +202,82 @@ def test_bad_action_is_dropped_but_seq_is_kept():
     assert control is not None
     assert control.seq == 4
     assert control.action is None
+
+
+def _frames_doc(frames, **settings) -> dict:
+    base = {"rotate_minutes": 120, "folders_enabled": ["Collection", "Photos"]}
+    return {"settings": {**base, **settings}, "frames": frames, "command": None}
+
+
+def _fetch(doc, frame=FRAME):
+    with _client(lambda r: httpx.Response(200, json=doc)) as client:
+        return fetch_control(client, HOST, frame)
+
+
+def test_own_frame_entry_overrides_the_shared_settings():
+    doc = _frames_doc(
+        {FRAME: {"rotate_minutes": 30, "folders_enabled": ["Photos"]}}
+    )
+
+    control = _fetch(doc)
+
+    assert control.rotate_minutes == 30
+    assert control.folders_enabled == ("Photos",)
+
+
+def test_another_frames_entry_never_affects_this_frame():
+    doc = _frames_doc(
+        {"frame-b": {"rotate_minutes": 15, "folders_enabled": ["Photos"]}}
+    )
+
+    control = _fetch(doc, frame="frame-a")
+
+    assert control.rotate_minutes == 120
+    assert control.folders_enabled == ("Collection", "Photos")
+
+
+def test_no_frames_key_is_the_shared_behavior():
+    doc = _control_doc()
+
+    control = _fetch(doc)
+
+    assert control.rotate_minutes == 120
+    assert control.folders_enabled == ("Collection", "Photos")
+
+
+def test_a_bad_entry_key_falls_back_to_shared_for_that_key_only():
+    bad_interval = _frames_doc(
+        {FRAME: {"rotate_minutes": 7, "folders_enabled": ["Photos"]}}
+    )
+    bad_folders = _frames_doc(
+        {FRAME: {"rotate_minutes": 30, "folders_enabled": "Photos"}}
+    )
+
+    one = _fetch(bad_interval)
+    two = _fetch(bad_folders)
+
+    assert (one.rotate_minutes, one.folders_enabled) == (120, ("Photos",))
+    assert (two.rotate_minutes, two.folders_enabled) == (30, ("Collection", "Photos"))
+
+
+def test_an_entry_with_one_key_leaves_the_other_shared():
+    doc = _frames_doc({FRAME: {"folders_enabled": []}})
+
+    control = _fetch(doc)
+
+    assert control.rotate_minutes == 120
+    assert control.folders_enabled == ()
+
+
+def test_a_malformed_frames_value_is_ignored():
+    for frames in (["x"], "frame-a", 5, None, {FRAME: "oops"}, {FRAME: ["a"]}):
+        control = _fetch(_frames_doc(frames))
+
+        assert control.rotate_minutes == 120
+        assert control.folders_enabled == ("Collection", "Photos")
+
+
+def test_min_aspect_stays_shared():
+    doc = _frames_doc({FRAME: {"rotate_minutes": 30}}, min_aspect=1.1)
+
+    assert _fetch(doc).min_aspect == 1.1

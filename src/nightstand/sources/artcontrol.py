@@ -63,7 +63,8 @@ def fetch_control(
     80). ``frame_id`` is this frame's inventory id: a command scoped to a
     different frame reads as no command, so it never moves this frame, while a
     command with no ``frame`` reaches every frame (the compatible default). The
-    settings are shared across frames. Returns ``None`` for anything the frame
+    rotation settings follow this frame's own ``frames`` entry key by key, else the
+    shared ``settings``; ``min_aspect`` is always shared. Returns ``None`` for anything the frame
     cannot use, which the caller treats as "no hub control, use the local config".
     """
     doc = _get(client, host)
@@ -73,14 +74,15 @@ def fetch_control(
     if not isinstance(settings, dict):
         return None
 
-    rotate = settings.get("rotate_minutes")
-    rotate_minutes = rotate if rotate in ALLOWED_INTERVALS else DEFAULT_INTERVAL
-
-    folders = settings.get("folders_enabled")
+    entry = _frame_entry(doc.get("frames"), frame_id)
+    rotate_minutes = _interval(entry.get("rotate_minutes")) or _shared_interval(
+        settings.get("rotate_minutes")
+    )
+    own_folders = _folders(entry.get("folders_enabled"))
     folders_enabled = (
-        tuple(f for f in folders if isinstance(f, str))
-        if isinstance(folders, list)
-        else ()
+        own_folders
+        if own_folders is not None
+        else _folders(settings.get("folders_enabled")) or ()
     )
 
     raw_aspect = settings.get("min_aspect")
@@ -95,6 +97,38 @@ def fetch_control(
         piece=piece,
         min_aspect=min_aspect,
     )
+
+
+def _frame_entry(frames: object, frame_id: str) -> dict:
+    """This frame's own ``frames`` entry, or an empty dict when there is none.
+
+    A missing or malformed ``frames`` value (an old hub, a list, a string) and a
+    malformed entry both read as no entry, so every key falls back to the shared
+    settings. Another frame's entry is never consulted.
+    """
+    if not isinstance(frames, dict):
+        return {}
+    entry = frames.get(frame_id)
+    return entry if isinstance(entry, dict) else {}
+
+
+def _interval(value: object) -> int | None:
+    """``value`` when it is an allowed rotation interval, else ``None``."""
+    if isinstance(value, bool) or not isinstance(value, int):
+        return None
+    return value if value in ALLOWED_INTERVALS else None
+
+
+def _shared_interval(value: object) -> int:
+    """The shared interval, or the default when it is not an allowed one."""
+    return _interval(value) or DEFAULT_INTERVAL
+
+
+def _folders(value: object) -> tuple[str, ...] | None:
+    """The folder names in ``value`` (strings only), or ``None`` when not a list."""
+    if not isinstance(value, list):
+        return None
+    return tuple(f for f in value if isinstance(f, str))
 
 
 def _command(

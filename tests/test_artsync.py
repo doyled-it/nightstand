@@ -526,3 +526,58 @@ def test_sync_survives_an_unwritable_boxes_file(tmp_path):
     result = _sync_boxes(hub, tmp_path / "art", blocked / "art-crops.json")
 
     assert result.added == 1
+
+
+def test_per_frame_folder_list_drives_the_mirror_and_removal(tmp_path):
+    """The folders a frame mirrors come from its own control entry."""
+    from nightstand.sources.artcontrol import fetch_control
+
+    control_doc = {
+        "settings": {
+            "rotate_minutes": 60,
+            "folders_enabled": ["Collection", "Photos"],
+        },
+        "frames": {
+            "frame-a": {
+                "rotate_minutes": 60,
+                "folders_enabled": ["Collection", "Photos"],
+            },
+            "frame-b": {"rotate_minutes": 60, "folders_enabled": ["Collection"]},
+        },
+    }
+    hub = FakeHub(
+        index=_index(
+            [
+                _piece("met-1.jpg", folder="Collection", size=3),
+                _piece("Photos/beach.jpg", folder="Photos", size=4),
+            ]
+        ),
+        files={"/art/met-1.jpg": b"abc", "/art/Photos/beach.jpg": b"abcd"},
+    )
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/art-control.json":
+            return httpx.Response(200, json=control_doc)
+        return hub.transport.handle_request(request)
+
+    def run(frame_id: str, dest) -> SyncResult:
+        with httpx.Client(transport=httpx.MockTransport(handler)) as client:
+            control = fetch_control(client, "hub.local", frame_id)
+            enabled = set(control.folders_enabled)
+            return sync_index(client, INDEX_URL, BASE_URL, dest, enabled)
+
+    dest_b = tmp_path / "b"
+    run("frame-b", dest_b)
+    assert (dest_b / "met-1.jpg").exists()
+    assert not (dest_b / "Photos").exists()  # frame-a's folder never reaches b
+
+    dest_a = tmp_path / "a"
+    run("frame-a", dest_a)
+    assert (dest_a / "Photos" / "beach.jpg").exists()
+
+    # The hub switches Photos off for frame-a only: its files go on the next sync.
+    control_doc["frames"]["frame-a"]["folders_enabled"] = ["Collection"]
+    result = run("frame-a", dest_a)
+    assert result.removed == 2  # the image and its sidecar
+    assert not (dest_a / "Photos").exists()
+    assert (dest_a / "met-1.jpg").exists()
