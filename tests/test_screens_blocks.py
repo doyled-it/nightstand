@@ -81,7 +81,7 @@ def test_a_stale_block_draws_the_yellow_strip_and_no_data(
     old = NOW - timedelta(hours=3)
     img = tile(block, size, as_of=old)
     assert "No data" in drawn
-    assert "since 6:43" in drawn  # 09:43 minus three hours, in the frame's zone
+    assert "since 06:43" in drawn  # 09:43 minus three hours, in the frame's zone
     assert f"{_title(block)}: stale" in drawn
     band = img.crop((slot.w - 40, 3, slot.w - 20, 5))  # above the label
     assert colors(band) == {PURE["yellow"]}

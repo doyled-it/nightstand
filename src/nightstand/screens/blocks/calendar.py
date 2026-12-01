@@ -5,7 +5,8 @@ markers and each calendar's stale flag, and the document for what the value only
 hashes (titles) or does not carry (the calendar colors). The events are the ones
 ``shown.calendar_items`` lists, so the tile and its shown value agree.
 
-Times are 24 hour ("13:30"), and an event on a later local day carries "Tmrw".
+Times are 24 hour and padded ("13:30", "08:15"), and an event on a later local
+day carries "Tmrw" (on the wide slot after the dot, clear of the chip).
 A running event carries a red "Now" chip, one starting within 10 minutes a yellow
 "Soon" chip. The first row is drawn inverse (black). A calendar's color is
 dithered (``tints``); the all-day strip and the dots use it, a calendar that
@@ -23,6 +24,7 @@ from nightstand.boards.shown import (
     Event,
     calendar_event_count,
     calendar_items,
+    event_id,
     is_later_day,
 )
 from nightstand.screens.blocks.common import field
@@ -58,7 +60,7 @@ def look(view, slot, context) -> Look:
         items = _items(view, slot, context)
         if items.all_day:
             first = items.all_day[0]
-            lead = "Tmrw all day" if _later(first, context) else "All day"
+            lead = "Tmrw all day" if _later(first, context, view) else "All day"
             meta = _short(f"{lead}: {first.title}", _ALL_DAY_META)
     return Look(band=T("band_calendar"), meta=meta)
 
@@ -85,7 +87,17 @@ def _calendars(view, data: dict) -> dict[str, tuple[str | None, bool]]:
     return out
 
 
-def _later(event: Event, context) -> bool:
+def _later(event: Event, context, view=None) -> bool:
+    """Whether ``event`` is on a later local day, read from the shown value.
+
+    The all-day keys (value index 2) carry the flag; a value that lacks the event
+    falls back to the clock, the way ``is_later_day`` computes it for the key.
+    """
+    keys = field(view.value, 2) if view is not None else None
+    if isinstance(keys, tuple):
+        for key in keys:
+            if isinstance(key, tuple) and len(key) == 4 and key[:3] == event_id(event):
+                return key[3] is True
     return is_later_day(event.start, context.now, context.tz)
 
 
@@ -108,7 +120,7 @@ def _markers(view, events: tuple[Event, ...], context) -> list[str | None]:
 
 def _clock(event: Event, context) -> str:
     start = event.start.astimezone(context.tz) if context.tz else event.start
-    return f"{start.hour}:{start.minute:02d}"
+    return f"{start.hour:02d}:{start.minute:02d}"
 
 
 def _days(view, events: tuple[Event, ...], context) -> list[bool]:
@@ -119,7 +131,7 @@ def _days(view, events: tuple[Event, ...], context) -> list[bool]:
             return [m[3] is True for m in marked]
         except (TypeError, IndexError):
             pass
-    return [_later(e, context) for e in events]
+    return [is_later_day(e.start, context.now, context.tz) for e in events]
 
 
 def render(draw, tile, view, context) -> None:
@@ -160,7 +172,7 @@ def render(draw, tile, view, context) -> None:
         dot(ix + 16, y + 14, 7, first.calendar, False)
         extra = f" +{len(items.all_day) - 1}" if len(items.all_day) > 1 else ""
         font = p.font("bold", 19)
-        lead = "Tmrw all day" if _later(first, context) else "All day"
+        lead = "Tmrw all day" if _later(first, context, view) else "All day"
         label = p.clip(f"{lead}: {first.title}", font, iw - 44 - p.tw(extra, font))
         d.text(
             (ix + 32, y + 14 + cap(19) / 2),
@@ -191,13 +203,10 @@ def render(draw, tile, view, context) -> None:
             top = iy + (ih - (cap(30) + 9 + cap(24))) / 2
             stamp = _clock(event, context)
             p.top(x0 + 10, top, stamp, tf, col)
-            dot(
-                x0 + 10 + p.tw(stamp, tf) + 18,
-                top + cap(30) / 2,
-                8,
-                event.calendar,
-                inverse,
-            )
+            dx = x0 + 10 + p.tw(stamp, tf) + 18
+            dot(dx, top + cap(30) / 2, 8, event.calendar, inverse)
+            if days[i]:  # clear of the Now and Soon chip at the right
+                p.mid(dx + 14, top + cap(30) / 2, "Tmrw", p.font("bold", 15), col)
             right = x0 + cw - 10
             if markers[i]:
                 right -= chip(right, top - 2, markers[i], "r") + 8

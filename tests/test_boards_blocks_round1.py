@@ -77,7 +77,10 @@ def test_a_rename_changes_the_large_value_and_pixels_but_not_a_small_value():
 def test_the_name_is_hashed_in_the_value_never_stored():
     v = view("printer", SLOT_CASES["large-456"]).value
     assert "Phone stand v2" not in repr(v)
-    assert v[-1] is False or v[-1] is None or isinstance(v[-1], bool)
+    name_hash = v[-2]
+    assert isinstance(name_hash, str) and len(name_hash) == 8
+    assert name_hash != "Phone stand v2"
+    assert view("printer", SLOT_CASES["small-200x144"]).value[-2] is None
 
 
 def test_urgent_stays_last_in_the_printer_value():
@@ -93,6 +96,7 @@ def test_calendar_times_are_24_hour(monkeypatch):
     drawn = spy(monkeypatch)
     tile("calendar", "large-456")
     assert "13:30" in drawn and "17:30" in drawn
+    assert "09:30" in drawn and "9:30" not in drawn  # padded: HH:MM
     assert "1:30" not in drawn
 
 
@@ -117,7 +121,7 @@ def _tomorrow_data():
 def test_an_event_on_a_later_local_day_says_tmrw(monkeypatch):
     drawn = spy(monkeypatch)
     tile("calendar", "large-456", data=_tomorrow_data())
-    assert drawn.count("Tmrw") == 1 and "8:15" in drawn
+    assert drawn.count("Tmrw") == 1 and "08:15" in drawn
 
 
 def test_the_day_flag_flips_once_at_local_midnight():
@@ -149,6 +153,10 @@ def test_the_stale_body_reads_24_hour(monkeypatch):
     drawn = spy(monkeypatch)
     render_slot(slot, "garage", {}, v, now, tz=LA)
     assert "since 17:43" in drawn
+    drawn.clear()
+    early = view("garage", slot, now=NOW, as_of=NOW - timedelta(hours=3))
+    render_slot(slot, "garage", {}, early, NOW, tz=LA)
+    assert "since 06:43" in drawn
 
 
 def test_large_tall_calendars_list_six_events():
@@ -188,8 +196,24 @@ def test_the_runtime_search_is_coarse_deterministic_and_bounded():
     assert sum(count for _, count in a) == 64
 
 
-def test_nine_new_colors_in_one_render_take_about_a_tenth_of_a_second():
+def test_the_runtime_search_is_structurally_cheap(monkeypatch):
+    """Cost is bounded by candidates, not by wall time (CI runners vary).
+
+    On the dev machine nine new colors take about 65 ms; the Pi estimate (15 to
+    25 times slower at pure Python) is in the report. The exact search the fixed
+    targets use evaluates about 40,000 candidates per color; step 4 about 3,100.
+    """
+    calls = 0
+    real = tints._oklab
+
+    def counted(rgb):
+        nonlocal calls
+        calls += 1
+        return real(rgb)
+
+    monkeypatch.setattr(tints, "_oklab", counted)
     tints._runtime_mix.cache_clear()
+    assert tints.RUNTIME_STEP == 4
     t = tints.Tints()
     colors = [
         f"#{(i * 29) % 256:02x}{(i * 71 + 40) % 256:02x}{(i * 13 + 90) % 256:02x}"
@@ -199,7 +223,8 @@ def test_nine_new_colors_in_one_render_take_about_a_tenth_of_a_second():
     for c in colors:
         t.color(c)
     elapsed = time.perf_counter() - start
-    assert elapsed < 0.1, elapsed
+    assert calls <= 9 * 3200, calls
+    assert elapsed < 1.0, elapsed  # a loose guard against a runaway search
 
 
 # 6. duplicate calendar ids ----------------------------------------------------
@@ -230,3 +255,46 @@ def test_tomorrow_golden(assert_golden):
     data["events"].append(calendar_data()["events"][3])
     img = tile("calendar", "large-352", data=data)
     assert_golden(img, "block_calendar_tomorrow_large-352.png", 0.03)
+
+
+def test_the_wide_slot_marks_a_tomorrow_event(monkeypatch):
+    drawn = spy(monkeypatch)
+    tile("calendar", "wide", data=_tomorrow_data())
+    assert drawn.count("Tmrw") == 1 and "08:15" in drawn
+
+
+def test_the_wide_slot_marks_nothing_for_tonight(monkeypatch):
+    drawn = spy(monkeypatch)
+    tile("calendar", "wide")
+    assert "Tmrw" not in drawn
+
+
+def test_the_strip_and_band_read_the_day_flag_from_the_value(monkeypatch):
+    data = calendar_data()
+    day = (NOW + timedelta(days=1)).replace(hour=0, minute=0, second=0, microsecond=0)
+    data["events"][0].update(start=iso(day), end=iso(day + timedelta(days=1)))
+    for size, text in (("large-456", "Tmrw all day: Trash day"), ("wide", None)):
+        slot = SLOT_CASES[size]
+        v = view("calendar", slot, data=data)
+        later = NOW + timedelta(days=1, hours=2)  # the render clock moved on
+        drawn = spy(monkeypatch)
+        render_slot(slot, "calendar", {}, v, later, tz=LA)
+        monkeypatch.undo()
+        want = text or "Tmrw all day: Trash day"
+        assert any(t == want for t in drawn), (size, drawn[:6])
+
+
+def test_the_day_flag_follows_the_frame_zone_not_utc():
+    data = _tomorrow_data()
+    data["events"] = [e for e in data["events"] if e["title"] == "Early call"]
+    # 16:00 PST is 00:00 UTC: the value must not move across it.
+    a = value("calendar", data, (456, 456), NOW.replace(hour=15, minute=59))
+    b = value("calendar", data, (456, 456), NOW.replace(hour=16, minute=1))
+    assert a == b
+
+
+def test_tomorrow_wide_golden(assert_golden):
+    data = _tomorrow_data()
+    data["events"].append(calendar_data()["events"][3])
+    img = tile("calendar", "wide", data=data)
+    assert_golden(img, "block_calendar_tomorrow_wide.png", 0.03)

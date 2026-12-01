@@ -211,13 +211,13 @@ def is_later_day(start: datetime, now: datetime, tz: tzinfo | None) -> bool:
     return start.date() > now.date()
 
 
+def event_id(event: Event) -> tuple:
+    """The part of an event's key that does not depend on the clock."""
+    return (_minute(event.start), _hash(event.title), event.calendar)
+
+
 def _event_key(event: Event, now: datetime, tz: tzinfo | None) -> tuple:
-    return (
-        _minute(event.start),
-        _hash(event.title),
-        event.calendar,
-        is_later_day(event.start, now, tz),
-    )
+    return event_id(event) + (is_later_day(event.start, now, tz),)
 
 
 def _calendar(

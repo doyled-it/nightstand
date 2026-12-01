@@ -365,7 +365,7 @@ approved mockup ported to PIL at the same geometry.
 | temp | thermometer, whole degrees, target pill | mercury red heating, blue cooling, black holding; no target hides the pill |
 | garage | house front with the door, state word, one line | open is a yellow tile, an obstruction a red one; lockout and no link replace the line |
 | litter | cat head, state word, drawer bar, litter bar, online dot | drawer bar yellow from 90 percent or drawer full; litter bar yellow under 20; red dot and "Offline" when offline |
-| calendar (large, wide) | all-day strip, the events the slot lists (3 wide, 6 large), each with a 24 hour time ("13:30"), "Tmrw" for a later local day, calendar color dot, ellipsized title | first row inverse; red "Now" chip for a running event, yellow "Soon" chip within 10 minutes; hollow dot for a stale calendar; "No events" |
+| calendar (large, wide) | all-day strip, the events the slot lists (3 wide, 6 large), each with a padded 24 hour time ("13:30", "08:15"), "Tmrw" for a later local day (also on the wide slot), calendar color dot, ellipsized title | first row inverse; red "Now" chip for a running event, yellow "Soon" chip within 10 minutes; hollow dot for a stale calendar; "No events" |
 | printer | progress ring, state word, time left or how long ago, layers glyph | printing blue, paused yellow, finished green check, failed a red tile, idle empty ring, offline ("Offline", "No link") |
 | claude | orange frame around a black plate, two gauges (5 hours, Week) with percent used and reset time | green under 70, yellow from 70, red from 90; "No data" per gauge; dials in large and wide, bars in small |
 
@@ -398,7 +398,7 @@ yellow open tiles) stay solid inks. A tile never draws a color outside the six.
 
 **Stale look.** A stale block (or one whose shown value does not belong to it, or
 whose renderer raised) keeps the tile under a flat yellow band "Title: stale" with
-"No data" and "since H:MM" (the minute of the last good data in the frame's zone,
+"No data" and "since HH:MM" (24 hour) (the minute of the last good data in the frame's zone,
 from the stale shown value only). It is never blank and never raises on null,
 wrong-typed, NaN, huge or missing data (seeded hostile-data tests, 10,000 events).
 
@@ -416,6 +416,8 @@ day or night flag that flips twice a day), and the calendar day bar (it needs ev
 ends and a now line, so the clock would drive it). Calendar name chips wait for the
 hub to send names (it sends an id and a color only). Each is a reducer change, so
 each costs one full redraw after an upgrade.
+
+Calendar times and the "Tmrw" day flag use the frame's zone: set `[location] timezone` for DST-exact calendar times (without it the zone is the current UTC offset, which can be an hour off on the day the clocks change).
 
 Samples: `uv run python scripts/render_board_samples.py OUT_DIR` renders the
 boards from invented data (`tests/blocksamples.py`).
