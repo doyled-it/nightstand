@@ -9,13 +9,14 @@ pixel equality of tiles whose shown values are equal.
 from __future__ import annotations
 
 import logging
+import os
 import random
 import re
 from datetime import timedelta
 from pathlib import Path
 
 import pytest
-from PIL import Image, ImageDraw
+from PIL import Image, ImageChops, ImageDraw
 
 from blocksamples import (
     LA,
@@ -33,6 +34,70 @@ from nightstand.palette import PURE
 from nightstand.screens.board import BlockView, render_slot
 
 TOLERANCE = 0.03
+#: Small tiles (under 35,000 px) get 6 percent. Linux CI (FreeType differs from
+#: the arm64 Mac that made the goldens) measured 3.1 to 4.9 percent on twelve small
+#: tiles (litter stale 4.88, printer 200x144 stale 4.51, weather stale 4.39, temp
+#: stale 4.22, printer 185x132 4.13, ...): their glyphs flip neighbouring cells of
+#: the dithered header, and a few glyph pixels are a larger share of a small tile.
+#: The real protection is not this percentage but the exact text spy tests, the
+#: pixel-equality tests, the six-color check and ``assert_structure`` below.
+SMALL_TILE_AREA = 35_000
+SMALL_TOLERANCE = 0.06
+GOLDEN_DIR = Path(__file__).parent / "golden"
+
+
+def golden_tolerance(img: Image.Image) -> float:
+    return SMALL_TOLERANCE if img.width * img.height < SMALL_TILE_AREA else TOLERANCE
+
+
+def _frame_pixels(w: int, h: int):
+    """The 3 px outline without the rounded corners, and the band's top rows.
+
+    The top rows (y 3 and 4) sit above every glyph of the header label, so they
+    are pure band fill (flat or dithered by absolute pixel): exact on any platform.
+    """
+    for x in range(16, w - 16):
+        for y in (0, 1, 2, h - 3, h - 2, h - 1, 3, 4):
+            yield x, y
+    for y in range(16, h - 16):
+        for x in (0, 1, 2, w - 3, w - 2, w - 1):
+            yield x, y
+
+
+def assert_structure(img: Image.Image, name: str) -> None:
+    """The non-glyph structure matches the golden exactly: no layout regression
+    can hide inside the small-tile tolerance.
+
+    Exact: the outline, the header band fill rows above the label. Near exact:
+    the count of each solid state color (bars, rings, mercury, door) within 5
+    percent, since a bar's fill extent moves thousands of pixels and a glyph edge
+    only dozens.
+    """
+    if os.environ.get("UPDATE_GOLDENS") == "1":
+        return
+    golden = Image.open(GOLDEN_DIR / name).convert("RGB")
+    actual = img.convert("RGB")
+    assert actual.size == golden.size
+    w, h = actual.size
+    bad = [
+        xy for xy in _frame_pixels(w, h) if actual.getpixel(xy) != golden.getpixel(xy)
+    ]
+    assert not bad, f"{name}: outline or header band differs at {bad[:3]}"
+    for ink in ("red", "yellow", "green", "blue"):
+        a = _count(actual, PURE[ink])
+        g = _count(golden, PURE[ink])
+        assert abs(a - g) <= 0.05 * g + 60, f"{name}: {ink} {a} vs golden {g}"
+
+
+def _count(img: Image.Image, color) -> int:
+    return dict((c, n) for n, c in img.getcolors(maxcolors=1 << 20)).get(color, 0)
+
+
+def check_golden(assert_golden, img: Image.Image, name: str) -> None:
+    assert_golden(img, name, golden_tolerance(img))
+    assert_structure(img, name)
+
+
 SIX = set(PURE.values())
 BLOCK_NAMES = [b for b in BLOCKS if b != "time"]
 
@@ -64,7 +129,7 @@ CASES = [(b, s) for b in BLOCK_NAMES for s in sizes_for(b)]
 
 @pytest.mark.parametrize(("block", "size"), CASES)
 def test_block_golden_at_every_slot_size(block, size, assert_golden):
-    assert_golden(tile(block, size), f"block_{block}_{size}.png", TOLERANCE)
+    check_golden(assert_golden, tile(block, size), f"block_{block}_{size}.png")
 
 
 @pytest.mark.parametrize(("block", "size"), CASES)
@@ -87,7 +152,7 @@ def test_a_stale_block_draws_the_yellow_strip_and_no_data(
     assert colors(band) == {PURE["yellow"]}
     assert colors(img) <= SIX
     if size in ("large-456", "small-200x144"):
-        assert_golden(img, f"block_{block}_{size}_stale.png", TOLERANCE)
+        check_golden(assert_golden, img, f"block_{block}_{size}_stale.png")
 
 
 def _title(block):
@@ -142,7 +207,7 @@ def test_state_goldens(block, name, size, assert_golden):
     data.update(STATES[(block, name)])
     img = tile(block, size, data=data)
     assert colors(img) <= SIX
-    assert_golden(img, f"block_{block}_{name}_{size}.png", TOLERANCE)
+    check_golden(assert_golden, img, f"block_{block}_{name}_{size}.png")
 
 
 def test_the_garage_tile_body_follows_the_state():
@@ -586,3 +651,25 @@ def test_event_titles_and_job_names_never_reach_the_logs(caplog):
     assert "Planning sync" not in caplog.text
     assert "Phone stand" not in caplog.text
     assert "Dentist" not in caplog.text
+
+
+def test_the_structure_guard_catches_a_layout_regression_the_tolerance_hides():
+    """A bar filled to 80 percent against a 40 percent golden is under 6 percent
+    of a tile's pixels in a small slot, yet the guard rejects it."""
+    base = tile("litter", "small-200x144")
+    other_data = doc_for("litter", drawer_percent=80)
+    other = tile("litter", "small-200x144", data=other_data)
+    name = "block_litter_small-200x144.png"
+    diff = ImageChops.difference(base, other).convert("L")
+    differing = diff.point(lambda v: 255 if v else 0).histogram()[255]
+    assert differing / (base.width * base.height) < SMALL_TOLERANCE
+    assert_structure(base, name)
+    with pytest.raises(AssertionError):
+        assert_structure(other, name)
+
+
+def test_the_outline_guard_catches_a_moved_tile_edge():
+    img = tile("garage", "small-200x144").copy()
+    img.putpixel((img.width // 2, img.height - 2), PURE["white"])
+    with pytest.raises(AssertionError):
+        assert_structure(img, "block_garage_small-200x144.png")
