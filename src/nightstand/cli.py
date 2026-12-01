@@ -107,7 +107,7 @@ def _add_display(subparsers: argparse._SubParsersAction) -> None:
         help="hardware check: draw a base image, then a pattern in one box",
     )
     for name in ("x0", "y0", "x1", "y1"):
-        test.add_argument(name, type=int, help="panel pixels (left, top, right, bottom)")
+        test.add_argument(name, type=int, help="panel pixels: left top right bottom")
 
 
 _REGION_TEST_GATE = "NIGHTSTAND_ALLOW_REGION_TEST"
