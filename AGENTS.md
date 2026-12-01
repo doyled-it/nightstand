@@ -177,6 +177,44 @@ extmetadata) says public domain, skips names the metadata marks as drawings,
 sketches, or photographs, and downloads the ~3000px thumbnail rather than the
 full original.
 
+## Partial refresh
+
+The `pi` extra pins `inky==2.7.0`, the first release with partial refresh for the
+Spectra 6 7.3 inch panel (`inky_e673.py`). Versus 2.6.0 the full-refresh path is
+unchanged for us: the border register is now `(border_colour << 5) | 0x1F` with the
+default white border, which is the same `0x3F` byte as before; the speeds
+(`NORMAL`, `MEDIUM`, `FAST`), `set_image` (saturation 0.5) and `show()` are the
+same. `set_border` now really sets the border; nightstand never calls it.
+
+`InkyDisplay.push_region(image, box, *, speed=Speed.NORMAL)` takes the full 800x480
+image of the NEW screen and a `(left, top, right, bottom)` box. It calls
+`set_image`, `set_region`, `show`, then `reset_region` (also on error). Only the box
+redraws. Pure helpers in `display.py`:
+
+- `normalize_region(box, size)` clamps to the panel, refuses an empty box
+  (`ValueError`) and rounds x outward to a multiple of 4. That is the driver's rule
+  (it snaps window columns with `c0 & ~3` and `c1 | 3`); rows need no alignment.
+- `plan_redraw(changed_boxes, size, full_threshold=0.5)` returns `("none",)`,
+  `("region", box)` (the aligned bounding box of all changed boxes) or `("full",)`
+  when that box is more than 50 percent of the panel or all of it.
+
+Speed is the `Speed` enum, never a raw value. The owner chose NORMAL for tile
+redraws: measured on a frame, a full refresh takes 30.5 s at NORMAL (23.8 MEDIUM,
+16.0 FAST) and a partial one takes as long (30.3 s) but only the region changes.
+Full pushes keep the driver default (NORMAL).
+
+`RegionPusher.push(display, image, plan)` applies a plan. A region push that raises
+is replaced by one full push of the same image: logged once per outage, never
+retried or looped, and a failing full push propagates as before. `app.push_planned`
+runs a plan and then writes the whole-frame mirror (`frame.png`, `frame.json`) for
+the new image; `pending` and `applied_seq` are untouched. Nothing in the loop uses
+it yet (the board engine comes later).
+
+Hardware check: `NIGHTSTAND_ALLOW_REGION_TEST=1 nightstand display region-test x0
+y0 x1 y1` pushes a grid base (a full refresh), then a colored pattern in the box by
+partial refresh. It is a hidden developer command and refuses to run without the
+variable, since it flashes the panel for about a minute.
+
 ## External hosts (allowlist)
 
 nightstand reaches only these hosts, all keyless public APIs or the LAN hub.

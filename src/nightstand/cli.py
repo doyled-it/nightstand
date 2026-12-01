@@ -26,7 +26,7 @@ from nightstand.app import AppState, LiveSources, run_forever, run_once
 from nightstand.art import ArtLibrary, load_piece_image
 from nightstand.config import Config, load_config
 from nightstand.crops import CROPS_FILE
-from nightstand.display import FileDisplay, InkyDisplay
+from nightstand.display import FileDisplay, InkyDisplay, normalize_region
 from nightstand.models import ArtPiece, Health
 from nightstand.screens import (
     art,
@@ -63,6 +63,7 @@ def main(argv: list[str] | None = None) -> int:
     _add_run(subparsers)
     _add_selftest(subparsers)
     _add_art(subparsers)
+    _add_display(subparsers)
 
     args = parser.parse_args(argv)
 
@@ -76,6 +77,8 @@ def main(argv: list[str] | None = None) -> int:
         return _selftest(args)
     if args.command == "art":
         return _run_art(args)
+    if args.command == "display":
+        return _region_test(args)
 
     config = load_config()
     print(f"nightstand {__version__}: hub {config.hub.host}")
@@ -93,6 +96,70 @@ def _add_show(subparsers: argparse._SubParsersAction) -> None:
         default=None,
         help="how vivid the six inks render, 0.0 to 1.0 (default: the driver's)",
     )
+
+
+def _add_display(subparsers: argparse._SubParsersAction) -> None:
+    # Hidden developer command: it is left out of --help on purpose.
+    display = subparsers.add_parser("display", help=argparse.SUPPRESS)
+    actions = display.add_subparsers(dest="action", required=True)
+    test = actions.add_parser(
+        "region-test",
+        help="hardware check: draw a base image, then a pattern in one box",
+    )
+    for name in ("x0", "y0", "x1", "y1"):
+        test.add_argument(name, type=int, help="panel pixels (left, top, right, bottom)")
+
+
+_REGION_TEST_GATE = "NIGHTSTAND_ALLOW_REGION_TEST"
+
+
+def _region_test(args: argparse.Namespace) -> int:
+    """Draw a base image, then a visible pattern in a box by partial refresh.
+
+    Each push takes about 30 seconds and flashes the panel, so it only runs when
+    ``NIGHTSTAND_ALLOW_REGION_TEST=1``.
+    """
+    from PIL import ImageDraw
+
+    from nightstand.palette import PURE
+    from nightstand.screens.common import HEIGHT, WIDTH
+
+    if os.environ.get(_REGION_TEST_GATE) != "1":
+        print(
+            f"region-test flashes the panel for about a minute; "
+            f"set {_REGION_TEST_GATE}=1 to run it",
+            file=sys.stderr,
+        )
+        return 2
+    try:
+        box = normalize_region((args.x0, args.y0, args.x1, args.y1), (WIDTH, HEIGHT))
+    except ValueError as error:
+        print(error, file=sys.stderr)
+        return 2
+
+    base = Image.new("RGB", (WIDTH, HEIGHT), PURE["white"])
+    draw = ImageDraw.Draw(base)
+    for x in range(0, WIDTH, 100):
+        draw.line([(x, 0), (x, HEIGHT)], fill=PURE["black"])
+    for y in range(0, HEIGHT, 100):
+        draw.line([(0, y), (WIDTH, y)], fill=PURE["black"])
+
+    new = base.copy()
+    draw = ImageDraw.Draw(new)
+    left, top, right, bottom = box
+    inks = [PURE[name] for name in ("red", "yellow", "green", "blue", "black")]
+    stripe = max(1, (right - left) // len(inks))
+    for index, ink in enumerate(inks):
+        stripe_right = right if index == len(inks) - 1 else left + (index + 1) * stripe
+        draw.rectangle(
+            [left + index * stripe, top, stripe_right - 1, bottom - 1], fill=ink
+        )
+    draw.rectangle([left, top, right - 1, bottom - 1], outline=PURE["black"], width=2)
+
+    display = InkyDisplay()
+    display.show(base)
+    display.push_region(new, box)
+    return 0
 
 
 def _add_run(subparsers: argparse._SubParsersAction) -> None:

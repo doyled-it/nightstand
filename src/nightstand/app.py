@@ -33,7 +33,7 @@ from nightstand import rules
 from nightstand.art import ArtLibrary, load_piece_image
 from nightstand.config import Config, Location
 from nightstand.crops import CROPS_FILE, DRAWN_FILE, load_drawn, save_drawn
-from nightstand.display import Display, InkyDisplay
+from nightstand.display import Display, InkyDisplay, RegionPusher
 from nightstand.history import ArtHistory
 from nightstand.models import ArtPiece, Health, NowPlaying
 from nightstand.palette import simulate_panel
@@ -902,6 +902,32 @@ def _write_mirror(
     if state.mirror_write_failing:
         state.mirror_write_failing = False
         logger.info("frame mirror write recovered")
+
+
+write_mirror = _write_mirror
+"""Public name for the mirror write, for callers outside this module."""
+
+
+def push_planned(
+    display: Display,
+    pusher: RegionPusher,
+    state: AppState,
+    public: Path,
+    image: Image.Image,
+    screen: str,
+    plan: tuple,
+    now: datetime,
+) -> str:
+    """Draw ``image`` as ``plan`` says, then write the full-frame mirror.
+
+    A region push still mirrors the whole new image (``frame.png`` through
+    ``simulate_panel`` and ``frame.json``). Nothing here touches ``pending`` or
+    ``applied_seq``. A ``("none",)`` plan pushes and writes nothing.
+    """
+    outcome = pusher.push(display, image, plan)
+    if outcome != "none":
+        write_mirror(state, public, image, screen, now)
+    return outcome
 
 
 def _write_mirror_files(
