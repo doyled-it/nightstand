@@ -141,7 +141,12 @@ def after_push(
 
     ``fired`` are the urgent events this push acted on; they are remembered.
     """
-    if outcome == "full" or drawn is None or drawn.last_full - now > CLOCK_SLACK:
+    if (
+        outcome == "full"
+        or drawn is None
+        or drawn.last_full is None
+        or drawn.last_full - now > CLOCK_SLACK
+    ):
         last_full = now
     else:
         last_full = drawn.last_full

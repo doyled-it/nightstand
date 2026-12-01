@@ -335,29 +335,45 @@ def urgent_event(
     previous: ShownValue | None,
     new: ShownValue,
     data: dict | None,
+    as_of: datetime | None = None,
 ) -> str | None:
-    """The id of an urgent event between two FRESH values, else ``None``.
+    """The id of an urgent event, else ``None``. The new value must be fresh.
 
     Two events may break the gap. The printer: the hub's ``urgent`` field going
-    from null to ``"print_failed"`` (a cancelled print has ``urgent`` null and is
-    never urgent). The garage: fresh closed or closing to fresh opening or open.
-    Either side stale, or nothing drawn before, is never an event, so a flapping
-    source or a restart cannot fire one. The id (``failed_at`` for a print,
-    ``since`` for the door) is remembered by the caller so an event fires once.
+    to ``"print_failed"`` (a cancelled print has ``urgent`` null and is never
+    urgent). The garage: fresh closed or closing to fresh opening or open.
+    Nothing drawn before is never an event (the first draw is a full one anyway).
+
+    The id (``failed_at`` for a print, ``since`` for the door) is remembered by the
+    caller, so an event fires once: a flapping source or a restart finds it
+    consumed. A print that fails while the drawn tile is stale is an event too, but
+    only when ``failed_at`` can key it; without it the id falls back to the
+    ``as_of`` minute and then only against a fresh, not yet urgent tile, since a
+    moving ``as_of`` could not otherwise be told from a new failure.
     """
     if (
         previous is None
         or not isinstance(previous, tuple)
         or not isinstance(new, tuple)
-        or previous[0] == "stale"
         or new[0] == "stale"
         or data is None
     ):
         return None
-    if block == "printer" and new[0] == "printer" and previous[0] == "printer":
-        if new[-1] is True and previous[-1] is not True:
-            return f"printer:{text(data, 'failed_at') or ''}"
-    if block == "garage" and new[0] == "garage" and previous[0] == "garage":
-        if new[1] in ("opening", "open") and previous[1] in ("closed", "closing"):
+    was_stale = previous[0] == "stale"
+    if block == "printer" and new[0] == "printer" and new[-1] is True:
+        if not was_stale and (previous[0] != "printer" or previous[-1] is True):
+            return None
+        failed_at = text(data, "failed_at")
+        if failed_at:
+            return f"printer:{failed_at}"
+        if not was_stale and _minute(as_of):
+            return f"printer:{_minute(as_of)}"
+        return None
+    if block == "garage" and new[0] == "garage" and not was_stale:
+        if (
+            previous[0] == "garage"
+            and new[1] in ("opening", "open")
+            and previous[1] in ("closed", "closing")
+        ):
             return f"garage:{text(data, 'since') or new[1]}"
     return None

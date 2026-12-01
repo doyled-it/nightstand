@@ -271,7 +271,8 @@ instance (`("window", entry id, start)`), the hold (`("hold", seq)`) or the pin
 **Show now.** `art-control.json` command `show_board` (`board`, `hold_until`, ten
 minutes after issue) shows that board until `hold_until`, then the schedule
 resumes. It bypasses the gap and quiet hours as commands do, is never replayed (the
-`seq` bookkeeping is the art command's: a first sight at startup is a baseline),
+`seq` bookkeeping is the art command's: a first sight at startup is a baseline, except
+a `show_board` whose hold is still in the future, which is honoured, pinned or not),
 and confirms with `applied_seq` once the board is on the panel. `pending` follows
 the existing rules (`changing` before the push, `failed` on error, `waiting` with
 reason `game`, `pin` or `screen` when another screen holds the frame). The hold is
@@ -289,7 +290,7 @@ opening, a print failing) or a show-now. An urgent event is detected only betwee
 two fresh values: the printer's `urgent` going from null to `"print_failed"` (a
 cancelled print has `urgent` null and is never urgent), or the garage going from
 closed or closing to opening or open. A stale flip or a restart cannot fire one:
-the consumed event id (`failed_at`, `since`) is kept in `board-drawn.json`. Quiet hours hold every board redraw,
+the consumed event id (`failed_at`, `since`) is kept in `board-drawn.json`. A print that fails while the drawn tile is stale is keyed by its `failed_at` (without one, only a fresh not-yet-urgent tile can fire it, keyed by the `as_of` minute). Quiet hours hold every board redraw,
 urgent ones too, except a show-now and a pin change; a game still updates.
 
 **Shown values** (`boards/shown.py`). Each block's data reduces to a small hashable

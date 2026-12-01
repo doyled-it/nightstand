@@ -565,7 +565,8 @@ def _show_board(seq, hold_until):
 
 def test_live_art_reports_a_new_show_board_but_not_the_startup_baseline(tmp_path):
     until = NOON + timedelta(minutes=10)
-    sources, doc = _live(tmp_path, _show_board(5, until))
+    old = {"seq": 5, "action": "next", "piece": None, "frame": None}
+    sources, doc = _live(tmp_path, old)
     assert sources.art(NOON).board_hold is None  # adopted at startup, not replayed
     doc["command"] = _show_board(6, until)
     hold = sources.art(NOON).board_hold
@@ -810,7 +811,8 @@ def test_an_expired_show_now_tells_the_page_it_failed(rig):
 
 def test_show_board_under_an_art_pin_still_forms_the_hold(tmp_path):
     until = NOON + timedelta(minutes=10)
-    sources, doc = _live(tmp_path, _show_board(5, until))
+    old = {"seq": 5, "action": "next", "piece": None, "frame": None}
+    sources, doc = _live(tmp_path, old)
     sources.art(NOON, "a.png")  # pinned art; the startup command is the baseline
     doc["command"] = _show_board(6, until)
     view = sources.art(NOON, "a.png")

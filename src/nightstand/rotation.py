@@ -144,7 +144,7 @@ class Rotation:
             return False
         if self._last_seq is not None and command.seq <= self._last_seq:
             return False
-        if first:
+        if first and not _live_show_board(command, now):
             self._last_seq = command.seq
             self._persist()
             return False
@@ -286,6 +286,22 @@ class Rotation:
             # Persisting is best effort: a read-only state dir must never stop
             # the display loop. The in-memory state still drives this process.
             logger.warning("rotation state write failed: %s", error)
+
+
+def _live_show_board(command: ArtControl, now: datetime) -> bool:
+    """Whether a first-sight command is a ``show_board`` still worth honouring.
+
+    At startup an old command is adopted as the baseline, not replayed. A
+    ``show_board`` is different: its hold is still in the future, so a frame that
+    boots (possibly under a pin) must not swallow it. A seq not above the last
+    applied one, checked by the caller, is still ignored, and one whose hold is
+    over is just a baseline.
+    """
+    return (
+        command.action == "show_board"
+        and command.hold_until is not None
+        and command.hold_until > now
+    )
 
 
 def _parse_time(value: object) -> datetime | None:

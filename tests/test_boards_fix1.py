@@ -211,13 +211,49 @@ def test_a_cancelled_print_is_never_urgent():
     assert shown.urgent_event("printer", pvalue(), value("printer", d), d.data) is None
 
 
-def test_an_urgent_event_needs_both_values_fresh():
+def test_an_urgent_event_needs_a_fresh_new_value_and_something_drawn():
     d = printer(state="failed", urgent="print_failed", failed_at="t")
     after = value("printer", d)
     stale = ("stale", None)
-    assert shown.urgent_event("printer", stale, after, d.data) is None
     assert shown.urgent_event("printer", pvalue(), stale, d.data) is None
     assert shown.urgent_event("printer", None, after, d.data) is None
+
+
+def test_a_failure_arriving_while_the_drawn_tile_is_stale_is_urgent_once_by_id():
+    d = printer(state="failed", urgent="print_failed", failed_at="F2")
+    after = value("printer", d)
+    event = shown.urgent_event("printer", ("stale", None), after, d.data)
+    assert event == "printer:F2"  # the caller's consumed list stops a refire
+
+
+def test_a_failure_without_failed_at_falls_back_to_the_as_of_minute_when_fresh():
+    d = printer(state="failed", urgent="print_failed", failed_at=None)
+    d.data.pop("failed_at")
+    after = value("printer", d)
+    event = shown.urgent_event("printer", pvalue(), after, d.data, d.as_of)
+    assert event is not None and event.startswith("printer:2026-")
+    # A stale previous value with no failed_at cannot be keyed: no event.
+    assert (
+        shown.urgent_event("printer", ("stale", None), after, d.data, d.as_of) is None
+    )
+
+
+def test_two_real_failures_without_failed_at_get_different_ids():
+    one = printer(state="failed", urgent="print_failed")
+    two = BlockDoc(NOW + timedelta(minutes=9), 600, one.data)
+    for d in (one, two):
+        d.data.pop("failed_at", None)
+    a = shown.urgent_event(
+        "printer", pvalue(), value("printer", one), one.data, one.as_of
+    )
+    b = shown.urgent_event(
+        "printer",
+        pvalue(),
+        value("printer", two, NOW + timedelta(minutes=9)),
+        two.data,
+        two.as_of,
+    )
+    assert a != b
 
 
 def test_an_already_urgent_print_is_not_a_new_event():
@@ -366,3 +402,9 @@ def test_after_push_remembers_fired_events_and_caps_them():
             rec, KEY, "dense", vals(), T0, "region", fired=(f"e{index}",)
         )
     assert "e19" in rec.consumed and len(rec.consumed) <= 8
+
+
+def test_after_push_survives_a_record_with_no_last_full():
+    rec = drawn(last_full=None)
+    out = redraw.after_push(rec, KEY, "dense", vals(), T0, "region")
+    assert out.last_full == T0

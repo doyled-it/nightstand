@@ -18,13 +18,13 @@ from nightstand.sources.framecontrol import Board, BoardSlot
 
 LA = ZoneInfo("America/Los_Angeles")
 NOW = datetime(2026, 11, 30, 9, 43, 12, tzinfo=LA)  # a Monday; shows 9:30
-# The renders use the bundled Inter at large sizes, and on this machine they match
-# their goldens exactly (0 pixels). 0.05 percent (192 of 384000 pixels) leaves
-# room for arm64 vs x86_64 glyph-edge noise and nothing more: a wrong time digit
-# differs by 0.19 to 0.93 percent and a missing stale strip by over 1 percent, so
-# neither can hide in it (see the two tests that pin that below). If CI on x86_64
-# shows noise above this, raise it only as far as the measured number.
-TOLERANCE = 0.0005
+# FreeType anti-aliases glyph edges differently on arm64 and x86_64. The board
+# goldens are as edge-dense as the now-playing screen (about 5 to 6 percent of
+# pixels sit on a colour edge); CI on x86_64 measured 0.88 to 1.66 percent against
+# goldens made on arm64. 0.03 is the repo's GLYPH_HEAVY_TOLERANCE. A tolerance this
+# loose cannot see a wrong hour, so the guards at the end of this file do not
+# depend on it: exact strings through a text spy, and exact pixels in flat colour.
+TOLERANCE = 0.03
 
 # One block per slot index, each fitting its size in every layout.
 BLOCKS_BY_SIZE = {
@@ -176,15 +176,71 @@ def test_tiles_stay_inside_their_slots():
         assert image.convert("RGB").getpixel((x, y)) == PURE["white"]
 
 
-def test_a_wrong_hour_digit_fails_the_golden(assert_golden):
-    board = a_board("dense")
-    wrong = render_board(board, "dense", views(board), NOW.replace(hour=8), tz=LA)
-    with pytest.raises(AssertionError):
-        assert_golden(wrong, "board_dense.png", tolerance=TOLERANCE)
+# --- platform-immune guards (no pixel percentage, no tolerance) ----------------
 
 
-def test_a_missing_stale_strip_fails_the_golden(assert_golden):
+def _spy(monkeypatch):
+    """Record every string drawn, in order."""
+    from PIL import ImageDraw
+
+    drawn: list[str] = []
+    original = ImageDraw.ImageDraw.text
+
+    def spy(self, xy, text, *args, **kwargs):
+        drawn.append(text)
+        return original(self, xy, text, *args, **kwargs)
+
+    monkeypatch.setattr(ImageDraw.ImageDraw, "text", spy)
+    return drawn
+
+
+def test_the_time_tile_draws_the_floored_time_and_date(monkeypatch):
+    board = a_board("focus")
+    drawn = _spy(monkeypatch)
+    render_board(board, "focus", views(board), NOW, tz=LA)
+    assert "As of" in drawn
+    assert "9:30" in drawn  # 9:43 floored to the quarter hour
+    assert "Monday" in drawn
+    assert "30 November" in drawn
+
+
+def test_a_wrong_hour_changes_the_drawn_string_and_the_time_tile_pixels(monkeypatch):
+    board = a_board("focus")
+    drawn = _spy(monkeypatch)
+    right = render_board(board, "focus", views(board), NOW, tz=LA)
+    wrong = render_board(board, "focus", views(board), NOW.replace(hour=8), tz=LA)
+    assert drawn.count("9:30") == 1 and drawn.count("8:30") == 1
+    slot = SLOTS["focus"][0]
+    box = (slot.x, slot.y + 30, slot.x + 400, slot.y + slot.h)  # below the header
+    diff = sum(
+        a != b
+        for a, b in zip(
+            right.crop(box).tobytes(), wrong.crop(box).tobytes(), strict=True
+        )
+    )
+    assert diff > 300  # holds on any platform: a whole digit moved
+
+
+def test_the_stale_strip_is_flat_yellow_with_its_text_and_a_live_band_is_black(
+    monkeypatch,
+):
     board = a_board("dense", time_at=1)
-    missing = render_board(board, "dense", views(board, stale={0}), NOW, tz=LA)
-    with pytest.raises(AssertionError):
-        assert_golden(missing, "board_dense_stale.png", tolerance=TOLERANCE)
+    drawn = _spy(monkeypatch)
+    image = render_board(board, "dense", views(board, stale={0, 3}), NOW, tz=LA)
+    for index in (0, 3):
+        title = board_screen.TITLES[board.slots[index].block]
+        assert f"{title}: stale" in drawn
+    rgb = image.convert("RGB")
+    for index, stale in ((0, True), (3, True), (2, False), (4, False)):
+        slot = SLOTS["dense"][index]
+        # A pixel in the header band, right of the label: flat colour, exact.
+        probe = (slot.x + slot.w - 20, slot.y + 14)
+        expected = PURE["yellow"] if stale else PURE["black"]
+        assert rgb.getpixel(probe) == expected, index
+    assert not any("stale" in text for text in _only_live(board, monkeypatch))
+
+
+def _only_live(board, monkeypatch):
+    drawn = _spy(monkeypatch)
+    render_board(board, "dense", views(board), NOW, tz=LA)
+    return drawn

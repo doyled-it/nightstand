@@ -1078,7 +1078,7 @@ def _board_views(
         values[index] = value
         if previous is not None and doc is not None:
             event = shown.urgent_event(
-                filled.block, previous.get(index), value, doc.data
+                filled.block, previous.get(index), value, doc.data, doc.as_of
             )
             if event is not None:
                 events.add(event)
