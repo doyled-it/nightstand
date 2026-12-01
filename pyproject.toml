@@ -10,10 +10,10 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-# The Pi-only driver. Pin to the inky release line that supports the 7.3 inch
-# Spectra 6 panel (E673); confirm the exact version at install time on the Pi.
+# The Pi-only driver, pinned exactly: 2.7.0 adds the partial-region API for the
+# 7.3 inch Spectra 6 panel (E673).
 pi = [
-    "inky>=2.1",
+    "inky==2.7.0",
 ]
 
 [project.scripts]
