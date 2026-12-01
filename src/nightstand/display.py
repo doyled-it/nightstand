@@ -10,8 +10,10 @@ library is never installed, never fails.
 
 from __future__ import annotations
 
+import json
 import logging
-from collections.abc import Iterable
+import time
+from collections.abc import Callable, Iterable
 from enum import Enum
 from pathlib import Path
 from typing import Protocol
@@ -30,6 +32,13 @@ Box = tuple[int, int, int, int]
 REGION_X_ALIGN = 4
 
 
+#: Backstop against ghosting and e-paper DC imbalance: the pusher turns a region
+#: plan into a full push after this many region pushes in a row, or when the last
+#: full push is older than ``FULL_REFRESH_MAX_AGE_S``. Set in code only.
+MAX_CONSECUTIVE_REGIONS = 12
+FULL_REFRESH_MAX_AGE_S = 4 * 3600
+
+
 class Speed(Enum):
     """Refresh speeds. The value is the name of the driver's constant."""
 
@@ -45,6 +54,9 @@ def normalize_region(box: Box, size: tuple[int, int]) -> Box:
     exclusive. Raises ``ValueError`` when nothing of it lies on the panel.
     """
     width, height = size
+    for value in box:
+        if isinstance(value, bool) or not isinstance(value, int):
+            raise TypeError(f"region coordinates must be integers, got {value!r}")
     left, top, right, bottom = box
     left, top = max(left, 0), max(top, 0)
     right, bottom = min(right, width), min(bottom, height)
@@ -149,9 +161,9 @@ class InkyDisplay:
             self._inky.set_image(img)
         else:
             self._inky.set_image(img, saturation=self._saturation)
-        self._inky.speed = getattr(self._inky, speed.value)
-        self._inky.set_region(left, top, right - left, bottom - top)
         try:
+            self._inky.speed = getattr(self._inky, speed.value)
+            self._inky.set_region(left, top, right - left, bottom - top)
             self._inky.show()
         finally:
             self._inky.reset_region()
@@ -165,10 +177,69 @@ class RegionPusher:
     (never retried, never looped). The failure is logged once per outage and the
     log re-arms after a region push succeeds. A failing full push propagates,
     as it does today.
+
+    It also keeps the panel healthy: a region plan becomes a full push after
+    ``MAX_CONSECUTIVE_REGIONS`` region pushes in a row or when the last full push
+    is older than ``FULL_REFRESH_MAX_AGE_S``. With ``state_file`` the counters
+    persist, so a restart does not reset them; a missing or bad file means a full
+    push is due now. Without one the pusher starts fresh and tracks in memory.
     """
 
-    def __init__(self) -> None:
+    def __init__(
+        self,
+        state_file: Path | None = None,
+        clock: Callable[[], float] = time.time,
+    ) -> None:
         self.failing = False
+        self._file = Path(state_file) if state_file is not None else None
+        self._clock = clock
+        self._regions = 0
+        self._last_full: float | None = clock() if self._file is None else None
+        if self._file is not None:
+            self._load()
+
+    def _load(self) -> None:
+        try:
+            data = json.loads(self._file.read_text())
+            regions, last_full = data["regions_since_full"], data["last_full_at"]
+            if (
+                isinstance(regions, bool)
+                or not isinstance(regions, int)
+                or regions < 0
+                or isinstance(last_full, bool)
+                or not isinstance(last_full, (int, float))
+            ):
+                raise ValueError("bad types")
+        except (OSError, ValueError, KeyError, TypeError):
+            return
+        self._regions, self._last_full = regions, float(last_full)
+
+    def _save(self) -> None:
+        if self._file is None:
+            return
+        document = {
+            "regions_since_full": self._regions,
+            "last_full_at": self._last_full,
+        }
+        try:
+            self._file.parent.mkdir(parents=True, exist_ok=True)
+            tmp = self._file.with_name(self._file.name + ".tmp")
+            tmp.write_text(json.dumps(document))
+            tmp.replace(self._file)
+        except OSError as error:
+            logger.warning("region state write failed: %s", error)
+
+    def _full_due(self) -> bool:
+        return (
+            self._last_full is None
+            or self._regions >= MAX_CONSECUTIVE_REGIONS
+            or self._clock() - self._last_full > FULL_REFRESH_MAX_AGE_S
+        )
+
+    def _full_done(self) -> None:
+        self._regions = 0
+        self._last_full = self._clock()
+        self._save()
 
     def push(
         self,
@@ -181,7 +252,7 @@ class RegionPusher:
         kind = plan[0]
         if kind == "none":
             return "none"
-        if kind == "region":
+        if kind == "region" and not self._full_due():
             push_region = getattr(display, "push_region", None)
             if push_region is not None:
                 try:
@@ -194,6 +265,9 @@ class RegionPusher:
                         )
                 else:
                     self.failing = False
+                    self._regions += 1
+                    self._save()
                     return "region"
         display.show(img)
+        self._full_done()
         return "full"

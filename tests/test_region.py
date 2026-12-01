@@ -321,3 +321,106 @@ def test_region_test_rejects_an_empty_box(monkeypatch):
     monkeypatch.setenv("NIGHTSTAND_ALLOW_REGION_TEST", "1")
     monkeypatch.setattr("nightstand.cli.InkyDisplay", lambda *a, **k: None)
     assert main(["display", "region-test", "5", "5", "5", "50"]) != 0
+
+
+def _pusher(tmp_path, clock, *, seeded=True):
+    path = tmp_path / "region-state.json"
+    pusher = RegionPusher(path, clock=clock)
+    if seeded:
+        pusher.push(Recorder(), IMG, ("full",))
+    return pusher, path
+
+
+class Clock:
+    def __init__(self, now=1_000_000.0):
+        self.now = now
+
+    def __call__(self):
+        return self.now
+
+
+REGION = ("region", (0, 0, 8, 8))
+
+
+def test_pusher_forces_a_full_push_after_max_consecutive_regions(tmp_path):
+    from nightstand.display import MAX_CONSECUTIVE_REGIONS
+
+    assert MAX_CONSECUTIVE_REGIONS == 12
+    pusher, _ = _pusher(tmp_path, Clock())
+    d = Recorder()
+    outcomes = [pusher.push(d, IMG, REGION) for _ in range(14)]
+    assert outcomes == ["region"] * 12 + ["full", "region"]
+
+
+def test_pusher_forces_a_full_push_after_the_max_age(tmp_path):
+    from nightstand.display import FULL_REFRESH_MAX_AGE_S
+
+    assert FULL_REFRESH_MAX_AGE_S == 4 * 3600
+    clock = Clock()
+    pusher, _ = _pusher(tmp_path, clock)
+    clock.now += FULL_REFRESH_MAX_AGE_S
+    assert pusher.push(Recorder(), IMG, REGION) == "region"
+    clock.now += 1
+    assert pusher.push(Recorder(), IMG, REGION) == "full"
+    assert pusher.push(Recorder(), IMG, REGION) == "region"
+
+
+def test_pusher_state_survives_a_restart(tmp_path):
+    clock = Clock()
+    pusher, path = _pusher(tmp_path, clock)
+    for _ in range(11):
+        pusher.push(Recorder(), IMG, REGION)
+    again = RegionPusher(path, clock=clock)
+    assert again.push(Recorder(), IMG, REGION) == "region"
+    assert again.push(Recorder(), IMG, REGION) == "full"
+
+
+def test_pusher_with_a_missing_or_bad_state_file_needs_a_full_push(tmp_path):
+    pusher, path = _pusher(tmp_path, Clock(), seeded=False)
+    assert pusher.push(Recorder(), IMG, REGION) == "full"
+    path.write_text("not json")
+    assert RegionPusher(path, clock=Clock()).push(Recorder(), IMG, REGION) == "full"
+    path.write_text('{"regions_since_full": "x", "last_full_at": 1}')
+    assert RegionPusher(path, clock=Clock()).push(Recorder(), IMG, REGION) == "full"
+
+
+def test_pusher_unwritable_state_file_never_raises(tmp_path):
+    pusher = RegionPusher(tmp_path / "no" / "such" / "dir" / "s.json", clock=Clock())
+    assert pusher.push(Recorder(), IMG, ("full",)) == "full"
+
+
+def test_fallback_full_push_resets_the_counters(tmp_path):
+    pusher, _ = _pusher(tmp_path, Clock())
+    for _ in range(11):
+        pusher.push(Recorder(), IMG, REGION)
+    assert pusher.push(Recorder(fail_region=True), IMG, REGION) == "full"
+    assert [pusher.push(Recorder(), IMG, REGION) for _ in range(12)] == ["region"] * 12
+
+
+def test_speed_is_restored_when_set_region_raises(device):
+    def boom(*a):
+        raise TypeError("bad box")
+
+    device.set_region = boom
+    with pytest.raises(TypeError):
+        InkyDisplay().push_region(IMG, (0, 0, 8, 8), speed=Speed.FAST)
+    assert device.speed == FakeDevice.NORMAL
+
+
+@pytest.mark.parametrize(
+    "box", [(1.5, 0, 9.2, 4), (0, 0, 8.0, 8), (True, 0, 8, 8), (0, 0, "8", 8)]
+)
+def test_normalize_region_rejects_non_int_input(box):
+    with pytest.raises(TypeError, match="integer"):
+        normalize_region(box, SIZE)
+
+
+def test_help_does_not_list_the_hidden_display_command(capsys):
+    from nightstand.cli import main
+
+    with pytest.raises(SystemExit):
+        main(["--help"])
+    out = capsys.readouterr().out
+    assert "region-test" not in out
+    assert "art}" in out and "display}" not in out and ",display" not in out
+    assert "\n  display " not in out

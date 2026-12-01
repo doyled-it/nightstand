@@ -57,7 +57,10 @@ def main(argv: list[str] | None = None) -> int:
         description="Bedside e-ink picture frame.",
     )
     parser.add_argument("--version", action="version", version=__version__)
-    subparsers = parser.add_subparsers(dest="command")
+    # The hidden ``display`` command is left out of the usage line too.
+    subparsers = parser.add_subparsers(
+        dest="command", metavar="{preview,show,run,selftest,art}"
+    )
     _add_preview(subparsers)
     _add_show(subparsers)
     _add_run(subparsers)

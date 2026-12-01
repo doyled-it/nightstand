@@ -210,8 +210,18 @@ runs a plan and then writes the whole-frame mirror (`frame.png`, `frame.json`) f
 the new image; `pending` and `applied_seq` are untouched. Nothing in the loop uses
 it yet (the board engine comes later).
 
-Hardware check: `NIGHTSTAND_ALLOW_REGION_TEST=1 nightstand display region-test x0
-y0 x1 y1` pushes a grid base (a full refresh), then a colored pattern in the box by
+Ghosting backstop: `RegionPusher(state_file)` turns a region plan into a full push
+after `MAX_CONSECUTIVE_REGIONS = 12` region pushes in a row, and when the last full
+push is older than `FULL_REFRESH_MAX_AGE_S = 4 * 3600` (both constants in
+`display.py`, changed in code only). The counters live in memory and in the state
+file (build it as `RegionPusher(cfg.paths.state / "region-state.json")`), so a
+restart does not reset them; a missing or bad file counts as "full needed now". The
+board engine (next PR) additionally does its own scheduled full redraw every 3
+hours and at window start; the display layer's limits are only the backstop.
+
+Hardware check: run `sudo systemctl stop nightstand` first (two processes must not
+drive one panel) and `sudo systemctl start nightstand` after.
+`NIGHTSTAND_ALLOW_REGION_TEST=1 nightstand display region-test x0 y0 x1 y1` pushes a grid base (a full refresh), then a colored pattern in the box by
 partial refresh. It is a hidden developer command and refuses to run without the
 variable, since it flashes the panel for about a minute.
 
