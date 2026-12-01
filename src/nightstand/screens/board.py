@@ -6,10 +6,18 @@ a real look here; every other block type uses ``placeholder_block`` (tile
 outline, header with the block's name, "No look yet") until its look lands.
 
 Look conventions (see the approved mockup): rounded tiles with a 3 px black
-outline and a header band, wide Inter Black numerals, black on white. A block
-whose data is missing or stale keeps the same tile under a yellow header strip
-("Garage: stale"), so a dead source never blanks a tile. Everything is drawn in
-the six pure colors and snapped at the end, so every pixel is one of them.
+outline and a header band (a light tint per block, or black), wide Inter Black
+numerals, black on white. A block whose data is missing or stale keeps the same
+tile under a yellow header strip ("Garage: stale") with "No data" and the time of
+the last good data in the body, so a dead source never blanks a tile.
+Everything is drawn in the six pure colors and tint targets; the targets become
+ordered dithers (``screens.blocks.tints``) just before the final snap, so every
+pixel is one of the six.
+
+The block looks live in ``screens/blocks/``, one module per block type. A
+renderer reads only the block's shown value and the stale flag (plus, for the
+calendar, titles and colors; for the printer, the job name on a large slot), so
+two documents with equal shown values draw identical pixels.
 
 The time block shows the render time floored to 15 minutes under an "As of"
 header, never a live clock: a frame that redraws every few minutes must not
@@ -23,14 +31,18 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Callable, Sequence
-from dataclasses import dataclass
-from datetime import datetime, tzinfo
+from dataclasses import dataclass, field
+from datetime import UTC, datetime, tzinfo
 
 from PIL import Image, ImageDraw, ImageFont
 
 from nightstand.boards.layouts import PANEL_SIZE, SLOTS, Slot
 from nightstand.boards.shown import ShownValue, floor_time
-from nightstand.palette import PURE, to_six_colors
+from nightstand.palette import PURE, RGB, to_six_colors
+from nightstand.screens.blocks import BLOCK_LOOKS as _LOOKS
+from nightstand.screens.blocks import BLOCK_RENDERERS as _LOOK_RENDERERS
+from nightstand.screens.blocks.kit import INK, Look, Pen, cap
+from nightstand.screens.blocks.tints import T, Tints, apply_tints
 from nightstand.sources.boarddata import BlockDoc
 from nightstand.sources.framecontrol import Board, BoardSlot
 from nightstand.sources.weather import Forecast
@@ -106,6 +118,8 @@ class Tile:
     iy: int
     iw: int
     ih: int
+    body: RGB = WHITE
+    ink: RGB = BLACK
 
 
 @dataclass(frozen=True)
@@ -113,6 +127,8 @@ class RenderContext:
     now: datetime
     tz: tzinfo | None
     fonts: FontLoader
+    #: The calendar colors this render draws; ``render_board`` dithers them.
+    tints: Tints = field(default_factory=Tints)
 
 
 Renderer = Callable[[ImageDraw.ImageDraw, Tile, BlockView, RenderContext], None]
@@ -142,7 +158,27 @@ def render_board(
             continue
         view = block_values[index] if index < len(block_values) else None
         _draw_slot(draw, slot, board_slot, view, context)
-    return to_six_colors(canvas)
+    return to_six_colors(apply_tints(canvas, context.tints))
+
+
+def render_slot(
+    slot: Slot,
+    block: str,
+    options: dict,
+    view: BlockView | None,
+    now: datetime,
+    fonts: FontLoader = bundled_font,
+    tz: tzinfo | None = None,
+) -> Image.Image:
+    """Render one slot alone on a white 800x480 canvas, as ``render_board`` would.
+
+    The dither phase is the absolute pixel, so the slot's pixels equal those of
+    the same slot in a full board. Used by the tile tests and sample sheets.
+    """
+    canvas = Image.new("RGB", PANEL_SIZE, WHITE)
+    context = RenderContext(now=now, tz=tz, fonts=fonts)
+    _draw_slot(ImageDraw.Draw(canvas), slot, BoardSlot(block, options), view, context)
+    return to_six_colors(apply_tints(canvas, context.tints))
 
 
 def _draw_slot(
@@ -155,14 +191,67 @@ def _draw_slot(
     block = board_slot.block
     if view is None:
         view = BlockView(block, board_slot.options, None, ("stale", None), True)
-    tile = draw_tile(draw, slot, TITLES.get(block, block), view.stale, context.fonts)
-    renderer = BLOCK_RENDERERS.get(block, placeholder_block)
+    title = TITLES.get(block, block)
+    look_for = BLOCK_LOOKS.get(block)
+    if not _is_live(block, view):
+        _draw_stale(draw, slot, title, view, context)
+        return
     try:
-        renderer(draw, tile, view, context)
+        look = look_for(view, slot, context) if look_for is not None else None
+        tile = draw_tile(draw, slot, title, False, context.fonts, look)
+        BLOCK_RENDERERS.get(block, placeholder_block)(draw, tile, view, context)
     except Exception:  # a renderer must never stop the board
         # Never log the exception text: it could carry a title from the data.
         logger.warning("%s block failed to render; drawing its stale look", block)
-        draw_tile(draw, slot, TITLES.get(block, block), True, context.fonts)
+        _draw_stale(draw, slot, title, view, context)
+
+
+def _is_live(block: str, view: BlockView) -> bool:
+    """Whether the view holds fresh data this block can draw."""
+    if view.stale:
+        return False
+    if block == "time":
+        return True
+    value = view.value
+    return isinstance(value, tuple) and value[:1] == (block,)
+
+
+def _draw_stale(draw, slot, title, view, context) -> None:
+    tile = draw_tile(draw, slot, title, True, context.fonts)
+    stale_body(draw, tile, view, context)
+
+
+def _since(value: ShownValue, tz: tzinfo | None) -> str | None:
+    """The clock time of the last good data, from a stale shown value."""
+    if not (isinstance(value, tuple) and len(value) == 2 and value[0] == "stale"):
+        return None
+    try:
+        when = datetime.strptime(value[1], "%Y-%m-%dT%H:%MZ").replace(tzinfo=UTC)
+        return clock_time(when.astimezone(tz) if tz is not None else when)
+    except (TypeError, ValueError, OverflowError):
+        return None
+
+
+def stale_body(
+    draw: ImageDraw.ImageDraw, tile: Tile, view: BlockView, context: RenderContext
+) -> None:
+    """The body of a stale or empty tile: "No data" and when the data was last good.
+
+    It is drawn from the stale shown value only (the minute of the last good
+    data), so it never changes between redraws of the same value.
+    """
+    p = Pen(draw, context.fonts)
+    since = _since(view.value, context.tz)
+    word = p.fit("No data", "black", tile.iw, tile.ih * 0.34, 44, 14)
+    sub = f"since {since}" if since else None
+    sub_font = p.font("bold", max(13, min(26, int(word.size * 0.6))))
+    gap = 10
+    total = cap(word.size) + (gap + cap(sub_font.size) if sub else 0)
+    y = tile.iy + (tile.ih - total) / 2
+    cx = tile.ix + tile.iw / 2
+    p.top(cx, y, "No data", word, BLACK, "m")
+    if sub:
+        p.top(cx, y + cap(word.size) + gap, sub, sub_font, BLACK, "m")
 
 
 def draw_tile(
@@ -171,38 +260,82 @@ def draw_tile(
     title: str,
     stale: bool,
     fonts: FontLoader = bundled_font,
+    look: Look | None = None,
 ) -> Tile:
-    """Draw the outlined tile with its header band, and return its inner box."""
+    """Draw the outlined tile with its header band, and return its inner box.
+
+    ``look`` dresses a live tile (body color, tinted band, black plate, band
+    text). A stale tile always gets the plain white body and the yellow band.
+    """
+    look = Look() if stale or look is None else look
     x, y, w, h = slot.x, slot.y, slot.w, slot.h
     band = 28 if h >= 140 else 24
     radius = 14
-    draw.rounded_rectangle([x, y, x + w - 1, y + h - 1], radius, fill=WHITE)
-    fill, ink, label = (
-        (YELLOW, BLACK, f"{title}: stale") if stale else (BLACK, WHITE, title)
-    )
+    p = Pen(draw, fonts)
+    ink = WHITE if look.plate else INK.get(look.body, BLACK)
+    draw.rounded_rectangle([x, y, x + w - 1, y + h - 1], radius, fill=look.body)
+    if stale:
+        fill, band_ink, label = YELLOW, BLACK, f"{title}: stale"
+    elif look.band is not None:
+        fill, band_ink, label = look.band, BLACK, title
+    else:
+        fill, band_ink, label = BLACK, WHITE, title
     draw.rounded_rectangle(
         [x, y, x + w - 1, y + band],
         radius,
         fill=fill,
         corners=(True, True, False, False),
     )
+    if look.plate:
+        draw.rounded_rectangle(
+            [x + 8, y + band + 6, x + w - 9, y + h - 9], 9, fill=BLACK
+        )
     draw.rounded_rectangle([x, y, x + w - 1, y + h - 1], radius, outline=BLACK, width=3)
+    if (look.band is not None or look.plate) and not stale:
+        draw.line(
+            [(x + 2, y + band + 1), (x + w - 3, y + band + 1)], fill=BLACK, width=3
+        )
+    meta = look.meta if not stale else None
+    meta_font = p.font("bold", 17)
+    meta_w = p.tw(meta, meta_font) + 16 if meta else 0
     label_font = fit_font(
-        draw, label, "bold", w - 24, 99, fonts, high=19 if h < 400 else 21, low=12
+        draw,
+        label,
+        "bold",
+        w - 24 - meta_w,
+        99,
+        fonts,
+        high=19 if h < 400 else 21,
+        low=12,
     )
     draw.text(
         (x + 13, y + band / 2 + cap_height(label_font.size) / 2 + 1),
         label,
         font=label_font,
-        fill=ink,
+        fill=band_ink,
         anchor="ls",
     )
-    return Tile(slot, x + 13, y + band + 9, w - 26, h - band - 18)
+    if meta:
+        draw.text(
+            (x + w - 13, y + band / 2 + cap_height(17) / 2 + 1),
+            meta,
+            font=meta_font,
+            fill=band_ink,
+            anchor="rs",
+        )
+    plate = 3 if look.plate else 0
+    return Tile(
+        slot,
+        x + 13 + plate,
+        y + band + 9,
+        w - 26 - 2 * plate,
+        h - band - 18,
+        look.body,
+        ink,
+    )
 
 
-def cap_height(size: int) -> int:
-    """Pixel height of Inter's capitals and digits at ``size``."""
-    return int(round(size * 0.73))
+cap_height = cap
 
 
 def fit_font(
@@ -304,14 +437,11 @@ def _chip(draw, x, y, text, font, pad, height) -> int:
     return width
 
 
-#: One renderer per block type. The look PR replaces the placeholders.
-BLOCK_RENDERERS: dict[str, Renderer] = {
-    "time": time_block,
-    "weather": placeholder_block,
-    "temp": placeholder_block,
-    "calendar": placeholder_block,
-    "garage": placeholder_block,
-    "litter": placeholder_block,
-    "printer": placeholder_block,
-    "claude": placeholder_block,
-}
+def time_look(view: BlockView, slot: Slot, context: RenderContext) -> Look:
+    return Look(band=T("band_time"))
+
+
+BLOCK_LOOKS: dict[str, Callable[..., Look]] = {"time": time_look, **_LOOKS}
+
+#: One renderer per block type: the time block here, the rest in ``blocks/``.
+BLOCK_RENDERERS: dict[str, Renderer] = {"time": time_block, **_LOOK_RENDERERS}

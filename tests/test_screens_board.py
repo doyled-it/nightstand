@@ -2,12 +2,13 @@
 
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 
 import pytest
 from PIL import Image
 
+from blocksamples import view as sample_view
 from nightstand.boards.layouts import SLOTS
 from nightstand.boards.spec import LAYOUTS
 from nightstand.palette import PURE
@@ -61,10 +62,14 @@ def a_board(layout: str, time_at: int = 0) -> Board:
 
 
 def views(board: Board, stale: set[int] = frozenset()):
-    return [
-        BlockView(s.block, s.options, None, ("time",), index in stale)
-        for index, s in enumerate(board.slots)
-    ]
+    """Real views through the reducers: stale ones have a doc from hours ago."""
+    out = []
+    for index, (board_slot, slot) in enumerate(
+        zip(board.slots, SLOTS[board.layout], strict=True)
+    ):
+        old = NOW - timedelta(hours=3) if index in stale else None
+        out.append(sample_view(board_slot.block, slot, now=NOW, as_of=old))
+    return out
 
 
 def panel_colors(img: Image.Image) -> set[tuple[int, int, int]]:
@@ -92,7 +97,7 @@ def test_every_pixel_is_one_of_the_six_colors(layout):
     assert panel_colors(image) <= set(PURE.values())
 
 
-def test_every_block_type_has_a_renderer_and_only_time_has_a_look():
+def test_every_block_type_has_its_own_renderer_and_look():
     assert set(BLOCK_RENDERERS) == {
         "time",
         "weather",
@@ -103,10 +108,9 @@ def test_every_block_type_has_a_renderer_and_only_time_has_a_look():
         "printer",
         "claude",
     }
-    for block, renderer in BLOCK_RENDERERS.items():
-        assert (renderer is board_screen.time_block) == (block == "time")
-        if block != "time":
-            assert renderer is board_screen.placeholder_block
+    for renderer in BLOCK_RENDERERS.values():
+        assert renderer is not board_screen.placeholder_block
+    assert set(board_screen.BLOCK_LOOKS) == set(BLOCK_RENDERERS)
 
 
 def test_missing_views_draw_the_stale_look_and_never_raise():
@@ -233,10 +237,13 @@ def test_the_stale_strip_is_flat_yellow_with_its_text_and_a_live_band_is_black(
     rgb = image.convert("RGB")
     for index, stale in ((0, True), (3, True), (2, False), (4, False)):
         slot = SLOTS["dense"][index]
-        # A pixel in the header band, right of the label: flat colour, exact.
-        probe = (slot.x + slot.w - 20, slot.y + 14)
-        expected = PURE["yellow"] if stale else PURE["black"]
-        assert rgb.getpixel(probe) == expected, index
+        # A patch in the header band, right of the label. A stale band is flat
+        # yellow; a live band is a tint, which is a dither, never one flat color.
+        patch = rgb.crop(
+            (slot.x + slot.w - 30, slot.y + 6, slot.x + slot.w - 10, slot.y + 20)
+        )
+        colors = {c for _, c in patch.getcolors()}
+        assert (colors == {PURE["yellow"]}) == stale, index
     assert not any("stale" in text for text in _only_live(board, monkeypatch))
 
 
