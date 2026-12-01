@@ -19,13 +19,19 @@ anchored to the clock on the wall across daylight-saving transitions.
 from __future__ import annotations
 
 from dataclasses import dataclass, replace
-from datetime import datetime, timedelta
+from datetime import datetime, time, timedelta
 from typing import Literal
 from zoneinfo import ZoneInfo
 
 from nightstand.config import Config
 from nightstand.models import ArtPiece, NowPlaying
-from nightstand.sources.framecontrol import FrameControl, FrameSettings, Pin
+from nightstand.sources.framecontrol import (
+    Board,
+    FrameControl,
+    FrameSettings,
+    Pin,
+    ScheduleEntry,
+)
 from nightstand.sources.mlb import GameState, game_redraw_key
 from nightstand.sources.weather import Forecast
 
@@ -36,7 +42,37 @@ from nightstand.sources.weather import Forecast
 _AUDIOBOOK_WORDS = ("audiobook", "audio book", "spoken")
 _PODCAST_WORDS = ("podcast",)
 
-Screen = Literal["art", "now_playing", "game", "weather", "split", "placeholder"]
+Screen = Literal[
+    "art", "now_playing", "game", "weather", "split", "board", "placeholder"
+]
+
+#: How far ahead a board counts as "due soon" for fetching its data.
+BOARD_LOOKAHEAD = timedelta(minutes=2)
+
+
+@dataclass(frozen=True)
+class BoardHold:
+    """A ``show_board`` command in force: the board and when its hold ends.
+
+    ``seq`` is the command's sequence number, which doubles as the redraw epoch
+    and the number the mirror confirms with ``applied_seq``.
+    """
+
+    board: str
+    until: datetime
+    seq: int | None = None
+
+
+@dataclass(frozen=True)
+class BoardWindow:
+    """The schedule entry in force, when its window began, and its phase.
+
+    ``phase`` is ``"board"`` or, during the art half of an alternation, ``"art"``.
+    """
+
+    entry: ScheduleEntry
+    start: datetime
+    phase: str
 
 
 @dataclass(frozen=True)
@@ -47,6 +83,9 @@ class Context:
     game: GameState | None = None
     forecast: Forecast | None = None
     art: ArtPiece | None = None
+    boards: tuple[Board, ...] = ()
+    schedule: tuple[ScheduleEntry, ...] = ()
+    board_hold: BoardHold | None = None
 
 
 @dataclass(frozen=True)
@@ -61,6 +100,10 @@ class Decision:
     screen: Screen
     redraw_key: tuple
     forced: bool = False
+    #: The board to draw when ``screen`` is ``"board"``. The redraw key then
+    #: holds ``("board", id, epoch)``: the epoch names the window, hold or pin
+    #: instance, so a new one counts as a change of board.
+    board: str | None = None
 
 
 def in_quiet_hours(now: datetime, cfg: Config) -> bool:
@@ -205,7 +248,10 @@ def decide(
     game and a game is on screen, show the game instead, keeping a live game
     moving rather than freezing a non-game screen until morning.
     """
-    if pin is not None:
+    boarded = _board_decision(now, cfg, ctx, pin)
+    if boarded is not None:
+        return boarded
+    if pin is not None and pin.what != "board":
         pinned = _pinned_decision(now, cfg, ctx, pin)
         if pinned is not None:
             return pinned
@@ -218,6 +264,88 @@ def decide(
     ):
         return Decision("game", ("game",) + game_redraw_key(ctx.game))
     return chosen
+
+
+def _board_decision(
+    now: datetime, cfg: Config, ctx: Context, pin: Pin | None
+) -> Decision | None:
+    """The board decision, or ``None`` when no board holds the frame.
+
+    In order: a ``show_board`` hold, a board pin, another pin (which keeps the
+    frame off the schedule), then the schedule window. A live or recently final
+    game wins over every board path. A board id that no longer exists is skipped,
+    so a deleted board falls back to the next rule and finally to art.
+    """
+    known = {board.id for board in ctx.boards}
+    game_on = ctx.game is not None and _game_on_screen(ctx.game, now, cfg)
+    game = Decision("game", ("game",) + game_redraw_key(ctx.game)) if game_on else None
+
+    hold = ctx.board_hold
+    if hold is not None and now < hold.until and hold.board in known:
+        return game or _board(hold.board, ("hold", hold.seq))
+    if pin is not None and pin.what == "board":
+        if pin.board in known:
+            return game or _board(pin.board, ("pin", pin.seq))
+    elif pin is not None:
+        return None  # another pin holds the frame, not the schedule
+    window = scheduled_window(now, cfg, ctx)
+    if window is None:
+        return None
+    if game is not None:
+        return game
+    if window.phase == "art" and ctx.art is not None:
+        return Decision("art", _art_key(ctx.art))
+    epoch = ("window", window.entry.id, window.start.isoformat())
+    return _board(window.entry.board, epoch)
+
+
+def _board(board_id: str, epoch: tuple) -> Decision:
+    return Decision("board", ("board", board_id, epoch), board=board_id)
+
+
+def scheduled_window(now: datetime, cfg: Config, ctx: Context) -> BoardWindow | None:
+    """The schedule entry whose window holds ``now``, or ``None``.
+
+    Windows run on the frame's local wall clock. A window may wrap midnight and
+    belongs to its start day: Sunday 22:00 to 06:00 spills into Monday morning.
+    Entries naming a board that no longer exists are skipped. With
+    ``alternate_art_minutes`` set the window alternates in phases of that length
+    anchored at the window start, board first.
+    """
+    local = _local(now, cfg).replace(tzinfo=None)
+    known = {board.id for board in ctx.boards}
+    for entry in ctx.schedule:
+        if entry.board not in known:
+            continue
+        begin = _minutes(entry.start)
+        length = (_minutes(entry.end) - begin) % 1440
+        for back in (0, 1):
+            day = local.date() - timedelta(days=back)
+            if day.weekday() not in entry.days:
+                continue
+            start = datetime.combine(day, time(begin // 60, begin % 60))
+            if not start <= local < start + timedelta(minutes=length):
+                continue
+            phase = "board"
+            if entry.alternate_art_minutes:
+                step = timedelta(minutes=entry.alternate_art_minutes)
+                if int((local - start) / step) % 2 == 1:
+                    phase = "art"
+            return BoardWindow(entry=entry, start=start, phase=phase)
+    return None
+
+
+def board_wanted(
+    now: datetime, cfg: Config, ctx: Context, pin: Pin | None = None
+) -> bool:
+    """Whether a board is the screen now or due within the next two minutes.
+
+    The frame reads the hub's board data only while this holds.
+    """
+    return any(
+        decide(at, cfg, ctx, pin).screen == "board"
+        for at in (now, now + BOARD_LOOKAHEAD)
+    )
 
 
 def _pinned_decision(

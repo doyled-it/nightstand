@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import logging
 from dataclasses import dataclass
+from datetime import datetime
 
 import httpx
 
@@ -31,7 +32,7 @@ _TIMEOUT = 5.0
 ALLOWED_INTERVALS = frozenset({15, 30, 60, 120, 180, 360, 720, 1440})
 DEFAULT_INTERVAL = 60
 
-_ACTIONS = ("next", "previous", "show")
+_ACTIONS = ("next", "previous", "show", "show_board")
 
 
 @dataclass(frozen=True)
@@ -52,6 +53,9 @@ class ArtControl:
     action: str | None
     piece: str | None
     min_aspect: float | None = None
+    #: ``show_board`` only: the board to show and when its hold ends.
+    board: str | None = None
+    hold_until: datetime | None = None
 
 
 def fetch_control(
@@ -89,7 +93,7 @@ def fetch_control(
     raw_aspect = settings.get("min_aspect")
     min_aspect = raw_aspect if _is_aspect(raw_aspect) else None
 
-    seq, action, piece = _command(doc.get("command"), frame_id)
+    seq, action, piece, board, hold_until = _command(doc.get("command"), frame_id)
     return ArtControl(
         rotate_minutes=rotate_minutes,
         folders_enabled=folders_enabled,
@@ -97,6 +101,8 @@ def fetch_control(
         action=action,
         piece=piece,
         min_aspect=min_aspect,
+        board=board,
+        hold_until=hold_until,
     )
 
 
@@ -134,17 +140,20 @@ def _folders(value: object) -> tuple[str, ...] | None:
 
 def _command(
     command: object, frame_id: str
-) -> tuple[int | None, str | None, str | None]:
-    """The command's ``(seq, action, piece)``, each ``None`` when absent or bad.
+) -> tuple[int | None, str | None, str | None, str | None, datetime | None]:
+    """The command's ``(seq, action, piece, board, hold_until)``.
+
+    Each is ``None`` when absent or bad. A ``show_board`` without a usable board
+    and an aware ``hold_until`` reads as no action, but its ``seq`` still counts.
 
     A command scoped to a different frame reads as no command: its ``frame`` is
     present and is not this frame's id, so returning all ``None`` leaves the
     rotation state machine untouched, exactly as if the field were absent.
     """
     if not isinstance(command, dict):
-        return None, None, None
+        return None, None, None, None, None
     if not _command_applies(command.get("frame"), frame_id):
-        return None, None, None
+        return None, None, None, None, None
     raw_seq = command.get("seq")
     # bool is an int subclass but never a sequence number.
     seq = raw_seq if _is_seq(raw_seq) else None
@@ -153,7 +162,27 @@ def _command(
         action = None
     raw_piece = command.get("piece")
     piece = raw_piece if isinstance(raw_piece, str) else None
-    return seq, action, piece
+    board = None
+    hold_until = None
+    if action == "show_board":
+        raw_board = command.get("board")
+        hold_until = _aware(command.get("hold_until"))
+        if isinstance(raw_board, str) and raw_board and hold_until is not None:
+            board = raw_board
+        else:
+            action, hold_until = None, None
+    return seq, action, piece, board, hold_until
+
+
+def _aware(value: object) -> datetime | None:
+    """An aware ISO-8601 stamp, or ``None``."""
+    if not isinstance(value, str):
+        return None
+    try:
+        parsed = datetime.fromisoformat(value)
+    except ValueError:
+        return None
+    return parsed if parsed.tzinfo is not None else None
 
 
 def _command_applies(frame: object, frame_id: str) -> bool:

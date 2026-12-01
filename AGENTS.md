@@ -32,8 +32,9 @@ src/nightstand/
   crops.py      the hub's crop boxes: parse, the synced map, the drawn record
   text.py       font() loader and wrap() word wrapping
   cli.py        console entry point
-  screens/      one module per screen (art, now_playing, game, ...)
-  sources/      one module per data source (hubnowplaying, mlb, weather, ...)
+  boards/       the board engine: spec, layouts, shown values, redraw planner
+  screens/      one module per screen (art, now_playing, game, board, ...)
+  sources/      one module per data source (hubnowplaying, mlb, weather, boarddata, ...)
   fonts/        bundled Inter TTFs and their license (OFL.txt)
 scripts/        developer tools (record_mlb_fixtures.py records game fixtures)
 tests/          pytest tests, one module per source module
@@ -207,8 +208,8 @@ Full pushes keep the driver default (NORMAL).
 is replaced by one full push of the same image: logged once per outage, never
 retried or looped, and a failing full push propagates as before. `app.push_planned`
 runs a plan and then writes the whole-frame mirror (`frame.png`, `frame.json`) for
-the new image; `pending` and `applied_seq` are untouched. Nothing in the loop uses
-it yet (the board engine comes later).
+the new image; `pending` and `applied_seq` are untouched. The board screen
+uses it (see "Boards").
 
 Ghosting backstop: `RegionPusher(state_file)` turns a region plan into a full push
 after `MAX_CONSECUTIVE_REGIONS = 12` region pushes in a row, and when the last full
@@ -216,7 +217,7 @@ push is older than `FULL_REFRESH_MAX_AGE_S = 4 * 3600` (both constants in
 `display.py`, changed in code only). The counters live in memory and in the state
 file (build it as `RegionPusher(cfg.paths.state / "region-state.json")`), so a
 restart does not reset them; a missing or bad file counts as "full needed now". The
-board engine (next PR) additionally does its own scheduled full redraw every 3
+board engine additionally does its own scheduled full redraw every 3
 hours and at window start; the display layer's limits are only the backstop.
 
 Hardware check: run `sudo systemctl stop nightstand` first (two processes must not
@@ -224,6 +225,131 @@ drive one panel) and `sudo systemctl start nightstand` after.
 `NIGHTSTAND_ALLOW_REGION_TEST=1 nightstand display region-test x0 y0 x1 y1` pushes a grid base (a full refresh), then a colored pattern in the box by
 partial refresh. It is a hidden developer command and refuses to run without the
 variable, since it flashes the panel for about a minute.
+
+## Boards
+
+A board is a layout of blocks the hub defines (`boards` in `frame-control.json`)
+and schedules per frame. Everything that decides what is shown, when, and how it
+reaches the panel lives in `boards/` (`spec.py`, `layouts.py`, `shown.py`,
+`redraw.py`), `rules.py` (the schedule and precedence), `sources/boarddata.py` and
+`screens/board.py`. The looks of the blocks come separately: only the time block
+has one so far, every other block type draws `placeholder_block` ("No look yet")
+through `BLOCK_RENDERERS`.
+
+`boards/spec.py` is the hub's table (layouts, which block fits which size, limits).
+`tests/fixtures/boardspec-table.json` is a byte copy of the hub's
+`tests/python/fixtures/boardspec-table.json`, and `test_boards_spec` asserts the
+module equals it, so drift fails CI. Refresh the fixture from the hub when the
+table changes. `boards/layouts.py` holds each slot rectangle in panel pixels
+(12 px margin, 12 px gaps); a test pins every rectangle to the approved mockup.
+
+**Schedule.** A schedule entry is `{id, board, days, start, end,
+alternate_art_minutes}` on the frame's own local clock. A window may wrap midnight
+and belongs to its start day (Sunday 22:00 to 06:00 runs into Monday morning).
+Entries naming a board that no longer exists are skipped. With
+`alternate_art_minutes: n` the window alternates in phases of n minutes anchored at
+the window start, board first; the art phase shows the art screen (the board when
+there is no art). Outside every window nothing changes.
+
+**Precedence** (`rules.decide`), first match wins:
+
+| rule | screen |
+|---|---|
+| live or recently final game (any board path) | game |
+| `show_board` hold in force (board exists, `now < hold_until`) | that board |
+| board pin (board exists, pin not expired) | the pinned board |
+| any other pin | that pin's screen, as before |
+| inside a schedule window, board phase | the entry's board (outranks morning weather and now playing) |
+| inside a window, art phase | art |
+| otherwise | the existing priority list |
+
+A missing board (deleted, or a hand edit) skips its rule and falls through. The
+decision's redraw key is `("board", id, epoch)`; the epoch names the window
+instance (`("window", entry id, start)`), the hold (`("hold", seq)`) or the pin
+(`("pin", seq)`), so a new window, hold or pin counts as a board change.
+
+**Show now.** `art-control.json` command `show_board` (`board`, `hold_until`, ten
+minutes after issue) shows that board until `hold_until`, then the schedule
+resumes. It bypasses the gap and quiet hours as commands do, is never replayed (the
+`seq` bookkeeping is the art command's: a first sight at startup is a baseline, except
+a `show_board` whose hold is still in the future, which is honoured, pinned or not),
+and confirms with `applied_seq` once the board is on the panel. `pending` follows
+the existing rules (`changing` before the push, `failed` on error, `waiting` with
+reason `game`, `pin` or `screen` when another screen holds the frame). The hold is
+capped to ten minutes from the frame's first sight, so a clock behind the hub's cannot
+stretch it; one already over reports `pending` failed. It also runs under an art pin.
+The hold is held in memory only: a restart inside the ten minutes forgets it.
+
+**Pin.** A pin with `what: "board"` shows its board until `until` and bypasses the
+schedule. It still obeys the gap. A new pin (higher `seq`) redraws once in quiet
+hours; if the gap holds that redraw back, it stays forced until it is drawn.
+
+**Gap and quiet hours.** Nothing redraws within `gap_minutes` (5 to 60, default 5,
+this frame's own) of the last push of any screen, except an urgent event (the garage
+opening, a print failing) or a show-now. An urgent event is detected only between
+two fresh values: the printer's `urgent` going from null to `"print_failed"` (a
+cancelled print has `urgent` null and is never urgent), or the garage going from
+closed or closing to opening or open. A stale flip or a restart cannot fire one:
+the consumed event id (`failed_at`, `since`) is kept in `board-drawn.json`. A print that fails while the drawn tile is stale is keyed by its `failed_at` (without one, only a fresh not-yet-urgent tile can fire it, keyed by the `as_of` minute). Quiet hours hold every board redraw,
+urgent ones too, except a show-now and a pin change; a game still updates.
+
+**Shown values** (`boards/shown.py`). Each block's data reduces to a small hashable
+value, and a slot redraws only when its value changes:
+
+| block | value changes when |
+|---|---|
+| calendar | the visible events change (start, title hash, calendar) for the slot's count (3 wide, 6 or 5 large), the all-day set, a calendar's colour or stale flag changes, an event comes within 10 minutes of starting ("soon"), or starts ("now"): two flips per event |
+| garage | the state (open, closed, opening, closing), link, obstruction or lockout changes |
+| litter | the state word, the drawer or litter level in 10% steps, drawer full, or online changes |
+| printer | the state, percent (10% steps), minutes left (15 minute steps), online, the urgent flag, or the age bucket of a finished or failed print (15 minutes up to 2 hours, then hours, then days) changes |
+| claude | a gauge (`five_hour`, `weekly`) moves a 5% step or its reset time changes by a minute |
+| temp (indoor) | the whole degree, the target or the mode changes |
+| weather | the forecast's current temperature, description, high or low changes |
+| time | the render time passes a quarter hour |
+| marker | the health marker appears or clears: a pseudo slot with its own corner box, so the mirror never diverges from the panel |
+
+A stale block (`now - as_of > stale_after_s`, `as_of` missing, or `data` null; the
+forecast after two hours without a fetch) has the value `("stale", minute of the last
+good data)`, or `("stale", None)` when `data` is null (the envelope's moving `as_of`
+never counts), so going stale and coming back each count as a change. Every reducer
+is total: numbers must be finite and under 1e9, a bad calendar id is dropped, and a
+reducer that raises reads as stale. The Claude block is pinned with the hub and the
+Mac feed: `blocks.claude.data = {"limits": [{"id": "five_hour" | "weekly", "label":
+"5 hours" | "Week", "percent": int 0 to 100 (percent used), "resets_at": ISO-8601 with
+offset}]}`, `stale_after_s` 600, `data: null` when there is none. Unknown ids are
+ignored and a missing or invalid gauge shows "no data". Printer data follows the hub's
+printer block (`state`, `percent`, `minutes_left`, `urgent`, `online`, `finished_at`,
+`failed_at`). Unknown keys read as absent and a wrong type reads as null.
+
+**Redraws** (`boards/redraw.py`). The planner compares the new values with the ones
+last drawn and returns none, one region, or a full redraw. Changed values wait for
+the gap and go out in one push: the bounding box of the changed tiles through
+`display.plan_redraw`, which becomes a full redraw when it covers more than 50
+percent of the panel. A new board, a new window, hold or pin, a layout change or a
+missing record is a full redraw. A full redraw happens at least every three hours
+while a board is up (`BOARD_FULL_REFRESH_S`); `RegionPusher` keeps its own backstop
+(12 regions in a row, 4 hours). A tile push blocks for about 30 seconds like a full
+one. A clock that stepped back (a stamp more than a minute ahead of now, in memory or in
+`board-drawn.json`) never blocks a push: it is planned full and the stamps reset; the
+data poller treats a negative elapsed time as due. Any other screen reaching the panel
+forgets the board record. A missed
+`frame-control.json` read keeps using the last good boards and schedule for 15
+minutes, so a hub blip does not flip a board to art and back.
+
+**State files** (in `paths.state`): `board-drawn.json` (the board key, layout, drawn
+shown values, last push and last full times; atomic; bad or missing means a full
+redraw next) and `region-state.json` (the `RegionPusher` counters).
+
+**Never logged.** Event titles and every block value stay out of the logs. The
+calendar reducer hashes a title (SHA-256, first 8 hex characters) for its key only;
+renderer failures log the block type, never the exception text; pushes log the
+board id, the push kind and the plan.
+
+**Mirror.** A board push writes `frame.png` and `frame.json` with `screen: "board"`
+like any push. Weather for a weather block is fetched as the morning screen does
+(the shared city from `frame-control.json`) only while a board
+that is up or about to be has a weather block: the board of a schedule window active
+now or opening within 30 minutes, the pinned board, or the held board.
 
 ## External hosts (allowlist)
 
@@ -287,6 +413,13 @@ identifying in any request (no name, email, address, or home location).
   `seq`) redraws once even in quiet hours, a live game still wins over a pin, and a
   pinned art piece that has been deleted falls back to the schedule. The "Frame
   control file" contract is in the hub's `docs/cross-repo-features.md`.
+  `frame-control.json` also carries the boards and this frame's schedule and gap
+  (see "Boards"), and `art-control.json` the `show_board` command. The frame also
+  reads `board-data.json` (the hub's `snaphouse-boards` service, same host, keyless
+  same-origin `GET /board-data.json`, no request data at all) every 30 seconds, only
+  while a board is on screen or due within two minutes, and never otherwise. A
+  failure keeps the last document. The "Board data file" contract is in the hub's
+  `docs/cross-repo-features.md`.
 - `statsapi.mlb.com`: the MLB Stats API, for the schedule and the game feed.
 - `midfield.mlbstatic.com`: team logos. MLB serves a ready-made 150x150 PNG spot
   logo at `/v1/team/{id}/spots/150`, so no SVG rasterizer (cairosvg) is needed.

@@ -31,6 +31,18 @@ from PIL import Image
 
 from nightstand import rules
 from nightstand.art import ArtLibrary, load_piece_image
+from nightstand.boards import shown
+from nightstand.boards.layouts import SLOTS
+from nightstand.boards.redraw import (
+    DRAWN_FILE as BOARD_DRAWN_FILE,
+)
+from nightstand.boards.redraw import (
+    BoardDrawn,
+    BoardDrawnStore,
+    after_push,
+    plan_board_redraw,
+)
+from nightstand.boards.spec import LIMITS
 from nightstand.config import Config, Location
 from nightstand.crops import CROPS_FILE, DRAWN_FILE, load_drawn, save_drawn
 from nightstand.display import Display, InkyDisplay, RegionPusher
@@ -39,12 +51,14 @@ from nightstand.models import ArtPiece, Health, NowPlaying
 from nightstand.palette import simulate_panel
 from nightstand.rotation import Rotation
 from nightstand.screens import art as art_screen
+from nightstand.screens import board as board_screen
 from nightstand.screens import game as game_screen
 from nightstand.screens import marker, placeholder, split, weather
 from nightstand.screens import now_playing as now_playing_screen
-from nightstand.sources import artcontrol, framecontrol, hubnowplaying, mlb
+from nightstand.sources import artcontrol, boarddata, framecontrol, hubnowplaying, mlb
 from nightstand.sources import health as health_source
 from nightstand.sources import weather as weather_source
+from nightstand.sources.boarddata import BoardData, BoardDataPoller
 from nightstand.sources.coverart import CoverArt
 from nightstand.sources.framecontrol import FrameControl, WeatherLocation
 from nightstand.sources.mlb import GameState, LogoCache
@@ -64,6 +78,10 @@ _PLACEHOLDER_MESSAGE = "Add art to the share"
 _FORECAST_TTL = timedelta(minutes=30)
 _FORECAST_LEAD = timedelta(minutes=30)
 _SCHEDULE_TTL = timedelta(minutes=15)
+
+
+#: The longest a show-now holds a board, from the frame's first sight of it.
+SHOW_NOW_HOLD = timedelta(minutes=LIMITS["show_now_hold_minutes"])
 
 
 def _aware_now() -> datetime:
@@ -154,6 +172,12 @@ class ArtView:
     piece: ArtPiece | None
     forced: bool = False
     seq: int | None = None
+    #: A ``show_board`` command that ran this cycle (never on a replay or the
+    #: startup baseline), as the hold it starts.
+    board_hold: rules.BoardHold | None = None
+    #: A ``show_board`` that ran for the first time but was already over (the
+    #: frame clock is ahead of the hub's): the page is told it failed.
+    board_expired: rules.BoardHold | None = None
 
 
 class Sources(Protocol):
@@ -172,6 +196,8 @@ class Sources(Protocol):
         weather_location: WeatherLocation | None = None,
         pinned_weather: bool = False,
     ) -> Forecast | None: ...
+    def forecast_fetched_at(self) -> datetime | None: ...
+    def board_data(self, now: datetime, wanted: bool) -> BoardData | None: ...
     def art(self, now: datetime, pinned_piece: str | None = None) -> ArtView: ...
     def commit_art(self, now: datetime) -> None: ...
     def health(self) -> Health: ...
@@ -223,6 +249,7 @@ class LiveSources:
         # Whether the "weather on but no location" warning has already been
         # logged for the current state, so it fires once per state change.
         self._no_location_warned = False
+        self._boards = BoardDataPoller(client, self._hub_authority)
         self._game_pk: int | None = None
         self._schedule_at: datetime | None = None
         self._schedule_day: date | None = None
@@ -338,6 +365,14 @@ class LiveSources:
             self._forecast_at = now
         return self._forecast_cache
 
+    def forecast_fetched_at(self) -> datetime | None:
+        """When the cached forecast was last fetched successfully."""
+        return self._forecast_at
+
+    def board_data(self, now: datetime, wanted: bool) -> BoardData | None:
+        """The hub's board data: fetched every 30 s only while ``wanted``."""
+        return self._guard("board_data", lambda: self._boards.poll(now, wanted))
+
     def _forecast_location(
         self, cfg: Config, weather_location: WeatherLocation | None
     ) -> Location | None:
@@ -387,9 +422,17 @@ class LiveSources:
         if pinned_piece is not None:
             pinned = {piece.id: piece for piece in eligible}.get(pinned_piece)
             if pinned is not None:
-                # Hold the pinned piece: the rotation does not advance and a
-                # command is not applied while the art is pinned.
-                return ArtView(piece=pinned, forced=False)
+                # Hold the pinned piece: the rotation does not advance and an art
+                # command is not applied while the art is pinned. A show-now is a
+                # board command, not a rotation one: it still runs (with nothing
+                # to move), so the hold forms and the page gets its confirmation.
+                hold = expired = None
+                if control is not None and control.action == "show_board":
+                    self._rotation.apply(control, [], now)
+                    hold, expired = self._board_hold(control, now)
+                return ArtView(
+                    piece=pinned, forced=False, board_hold=hold, board_expired=expired
+                )
             # The pinned piece is gone; fall through to the normal schedule.
 
         interval = (
@@ -405,8 +448,38 @@ class LiveSources:
                 # Only a command that ran and moved the piece carries its seq, so
                 # the mirror's ``pending`` and ``applied_seq`` follow real changes.
                 seq = self._rotation.last_applied_seq
+        board_hold = board_expired = None
+        if control is not None:
+            board_hold, board_expired = self._board_hold(control, now)
         piece = self._rotation.current(eligible, now, interval)
-        return ArtView(piece=piece, forced=forced, seq=seq)
+        return ArtView(
+            piece=piece,
+            forced=forced,
+            seq=seq,
+            board_hold=board_hold,
+            board_expired=board_expired,
+        )
+
+    def _board_hold(self, control, now: datetime):
+        """``(hold, expired)`` for a ``show_board`` that ran for the first time.
+
+        Only a command that ran now carries a hold: the startup baseline and a
+        replay leave ``last_applied_seq`` unset. The hold is capped to ten minutes
+        from first sight, so a frame clock behind the hub's cannot stretch it; one
+        already over (a clock ahead) comes back as ``expired`` so the page hears
+        the change failed.
+        """
+        if (
+            control.action != "show_board"
+            or control.seq is None
+            or self._rotation.last_applied_seq != control.seq
+            or control.board is None
+            or control.hold_until is None
+        ):
+            return None, None
+        until = min(control.hold_until, now + SHOW_NOW_HOLD)
+        hold = rules.BoardHold(control.board, until, control.seq)
+        return (hold, None) if until > now else (None, hold)
 
     def commit_art(self, now: datetime) -> None:
         # Confirm a scheduled advance only when the art screen actually reached
@@ -540,6 +613,29 @@ class AppState:
     drawn: tuple[str, tuple | None] | None = None
     drawn_loaded: bool = False
     drawn_write_failing: bool = False
+    #: Boards. ``board_hold`` is the ``show_board`` command in force;
+    #: ``hold_pushed`` the seq of the hold whose board has reached the panel (so
+    #: a hold bypasses the gap until it is drawn). ``board_drawn`` is what the
+    #: panel shows of the board, mirrored in ``board-drawn.json``; ``last_push_at``
+    #: is the last push of any screen, which the gap is measured from.
+    #: ``force_key`` remembers a forced board redraw the gap held back.
+    board_hold: rules.BoardHold | None = None
+    hold_pushed: int | None = None
+    board_drawn: BoardDrawn | None = None
+    board_drawn_loaded: bool = False
+    last_push_at: datetime | None = None
+    force_key: tuple | None = None
+    #: The last good control and when it was read, so a missed read does not drop
+    #: the boards (and flip the panel to art and back).
+    last_control: FrameControl | None = None
+    last_control_at: datetime | None = None
+    pusher: RegionPusher | None = None
+    board_push_failing: bool = False
+    expired_notice: rules.BoardHold | None = None
+
+
+#: How long the last good control's boards and schedule stand in for a missed read.
+CONTROL_GRACE = timedelta(minutes=15)
 
 
 def _settled(
@@ -643,9 +739,37 @@ def run_once(
     display: Display,
     now: datetime,
     history: ArtHistory | None = None,
+    pusher: RegionPusher | None = None,
 ) -> bool:
     """Evaluate the rules once; push and return ``True`` only if it redrew."""
+    try:
+        return _run_once(state, cfg, sources, display, now, history, pusher)
+    finally:
+        notice, state.expired_notice = state.expired_notice, None
+        if notice is not None:
+            # A show-now that was over before it could run: written last, so a
+            # push in this cycle (which rewrites the mirror) cannot drop it.
+            _write_pending(
+                state, cfg.paths.public, notice.seq, notice.board,
+                "failed", None, now, screen="board",
+            )
+
+
+def _run_once(
+    state: AppState,
+    cfg: Config,
+    sources: Sources,
+    display: Display,
+    now: datetime,
+    history: ArtHistory | None,
+    pusher: RegionPusher | None,
+) -> bool:
+    if pusher is None:
+        if state.pusher is None:
+            state.pusher = RegionPusher()
+        pusher = state.pusher
     control = sources.frame_control()
+    boards_from = _boards_source(state, control, now)
     settings = control.settings if control is not None else None
     pin = _safe_active_pin(state, control, now)
     if control is not None and not state.pin_seen:
@@ -673,16 +797,35 @@ def run_once(
         now,
         cfg,
         weather_location=weather_location,
-        pinned_weather=pin is not None and pin.what == "weather",
+        pinned_weather=(pin is not None and pin.what == "weather")
+        or _boards_need_weather(boards_from, pin, state.board_hold, now, cfg),
     )
     pinned_piece = pin.piece if pin is not None and pin.what == "art" else None
     art_view = sources.art(now, pinned_piece)
     art_piece = art_view.piece
 
+    if art_view.board_hold is not None:
+        state.board_hold = art_view.board_hold
+    if state.board_hold is not None and now >= state.board_hold.until:
+        state.board_hold = None
     ctx = rules.Context(
-        now_playing=np, game=game_state, forecast=forecast, art=art_piece
+        now_playing=np,
+        game=game_state,
+        forecast=forecast,
+        art=art_piece,
+        boards=boards_from.boards if boards_from is not None else (),
+        schedule=boards_from.schedule if boards_from is not None else (),
+        board_hold=state.board_hold,
     )
     decision = rules.decide(now, cfg, ctx, pin)
+    # The hub's board data is read only while a board is up or due within two
+    # minutes; otherwise the poller returns what it last had and makes no call.
+    board_data = sources.board_data(now, rules.board_wanted(now, cfg, ctx, pin))
+    if decision.screen == "board" and decision.redraw_key[2][0] == "hold":
+        if decision.redraw_key[2][1] != state.hold_pushed:
+            # A show-now that has not reached the panel yet: it redraws even in
+            # quiet hours and bypasses the gap until it does.
+            decision = replace(decision, forced=True)
     if art_view.forced and decision.screen == "art":
         # A command (next, previous, show) just changed the piece: redraw now,
         # even in quiet hours.
@@ -705,16 +848,26 @@ def run_once(
     if command:
         state.cmd_seq = art_view.seq
         state.cmd_id = art_piece.id or art_piece.title
+    board_command = art_view.board_hold is not None
+    if art_view.board_expired is not None:
+        state.expired_notice = art_view.board_expired
+    pend_screen = "board" if board_command else "art"
+    if board_command:
+        state.cmd_seq = art_view.board_hold.seq
+        state.cmd_id = art_view.board_hold.board
     wait_reason = None
     if command and decision.screen != "art":
         wait_reason = _wait_reason(decision.screen, pin)
-    if not _settled(state, identity, now, cfg):
+    if board_command and decision.screen != "board":
+        wait_reason = _wait_reason(decision.screen, pin)
+    # A board owns the frame: a changing track must not hold it on the settle.
+    if decision.screen != "board" and not _settled(state, identity, now, cfg):
         # A changed identity is waiting out the settle, not yet on the panel.
         _log_held(state, "settling", decision.screen, identity)
-        if command:
+        if command or board_command:
             _write_pending(
                 state, cfg.paths.public, state.cmd_seq, state.cmd_id,
-                "waiting", "settling", now,
+                "waiting", "settling", now, screen=pend_screen,
             )
         return False
 
@@ -728,6 +881,11 @@ def run_once(
         decision = replace(decision, forced=True)
 
     health = sources.health()
+    if decision.screen == "board":
+        return _run_board(
+            state, cfg, sources, display, pusher, now, decision, boards_from,
+            board_data, forecast, health, board_command, wait_reason,
+        )
     marker_state = bool(health.problems)
     key = decision.redraw_key + (marker_state,)
 
@@ -746,7 +904,7 @@ def run_once(
         if wait_reason is not None:
             _write_pending(
                 state, cfg.paths.public, state.cmd_seq, state.cmd_id,
-                "waiting", wait_reason, now,
+                "waiting", wait_reason, now, screen=pend_screen,
             )
         return False
 
@@ -789,12 +947,14 @@ def run_once(
         # mirror write above cleared ``pending``, so announce it again.
         _write_pending(
             state, cfg.paths.public, state.cmd_seq, state.cmd_id,
-            "waiting", wait_reason, now,
+            "waiting", wait_reason, now, screen=pend_screen,
         )
     state.last_key = key
     state.last_held = None
     state.shown_identity = identity
     state.pending = None
+    state.last_push_at = now
+    _forget_board(state, cfg)
     if decision.screen == "art" and art_piece is not None:
         # The art screen is what reached the panel (its image already decoded),
         # so confirm any scheduled advance now: the rotation and its back stack
@@ -806,6 +966,237 @@ def run_once(
             # The history itself drops a piece that is already current, so a
             # redraw under the same slot (a marker flip, say) adds no duplicate.
             _record_history(state, history, art_piece, now)
+    return True
+
+
+def _boards_source(
+    state: AppState, control: FrameControl | None, now: datetime
+) -> FrameControl | None:
+    """The control whose boards, schedule and gap apply this cycle.
+
+    A fresh read replaces the remembered one. A missed read keeps using the last
+    good one for ``CONTROL_GRACE``, so a hub blip never flips a board to art and
+    back (two 30 second repaints) for nothing.
+    """
+    if control is not None:
+        state.last_control, state.last_control_at = control, now
+        return control
+    if (
+        state.last_control is not None
+        and state.last_control_at is not None
+        and now - state.last_control_at <= CONTROL_GRACE
+    ):
+        return state.last_control
+    return None
+
+
+def _boards_need_weather(
+    control: FrameControl | None,
+    pin: framecontrol.Pin | None,
+    hold: rules.BoardHold | None,
+    now: datetime,
+    cfg: Config,
+) -> bool:
+    """Whether a board that is up, or about to be, has a weather block.
+
+    That is the board of a schedule window active now or starting within the
+    forecast lead (30 minutes, so the forecast is there when the window opens),
+    the pinned board, and a board held by show-now. Outside those, no extra
+    forecast fetches are made.
+    """
+    if control is None:
+        return False
+    ids: set[str] = set()
+    ctx = rules.Context(boards=control.boards, schedule=control.schedule)
+    for at in (now, now + _FORECAST_LEAD):
+        window = rules.scheduled_window(at, cfg, ctx)
+        if window is not None:
+            ids.add(window.entry.board)
+    if pin is not None and pin.what == "board" and pin.board is not None:
+        ids.add(pin.board)
+    if hold is not None and now < hold.until:
+        ids.add(hold.board)
+    return any(
+        slot is not None and slot.block == "weather"
+        for board in control.boards
+        if board.id in ids
+        for slot in board.slots
+    )
+
+
+def _board_store(cfg: Config) -> BoardDrawnStore:
+    return BoardDrawnStore(cfg.paths.state / BOARD_DRAWN_FILE)
+
+
+def _load_board_drawn(state: AppState, cfg: Config) -> BoardDrawn | None:
+    if not state.board_drawn_loaded:
+        state.board_drawn_loaded = True
+        state.board_drawn = _board_store(cfg).load()
+    return state.board_drawn
+
+
+def _forget_board(state: AppState, cfg: Config) -> None:
+    """Another screen reached the panel: the board record no longer holds."""
+    if state.board_drawn is None and state.board_drawn_loaded:
+        return
+    _board_store(cfg).clear()
+    state.board_drawn = None
+    state.board_drawn_loaded = True
+
+
+def _board_views(
+    board: framecontrol.Board,
+    now: datetime,
+    tz,
+    board_data: BoardData | None,
+    forecast: Forecast | None,
+    forecast_at: datetime | None,
+    health: Health,
+    previous: dict[int, tuple] | None,
+) -> tuple[dict[int, tuple], list[board_screen.BlockView | None], set[str]]:
+    """The shown value and render view of every filled slot, the marker's value,
+    and the urgent events between ``previous`` (what is drawn) and now."""
+    values: dict[int, tuple] = {shown.MARKER_SLOT: ("marker", bool(health.problems))}
+    views: list[board_screen.BlockView | None] = []
+    events: set[str] = set()
+    for index, slot in enumerate(SLOTS[board.layout]):
+        filled = board.slots[index]
+        if filled is None:
+            views.append(None)
+            continue
+        doc = boarddata.block_for(board_data, filled.block)
+        value = shown.shown_value(
+            filled.block,
+            filled.options,
+            doc,
+            now,
+            tz=tz,
+            rect_size=(slot.w, slot.h),
+            forecast=forecast,
+            forecast_at=forecast_at,
+        )
+        values[index] = value
+        if previous is not None and doc is not None:
+            event = shown.urgent_event(
+                filled.block, previous.get(index), value, doc.data, doc.as_of
+            )
+            if event is not None:
+                events.add(event)
+        views.append(
+            board_screen.BlockView(
+                filled.block,
+                filled.options,
+                doc,
+                value,
+                value[0] == "stale",
+                forecast if filled.block == "weather" else None,
+            )
+        )
+    return values, views, events
+
+
+def _run_board(
+    state: AppState,
+    cfg: Config,
+    sources: Sources,
+    display: Display,
+    pusher: RegionPusher,
+    now: datetime,
+    decision: rules.Decision,
+    control: FrameControl | None,
+    board_data: BoardData | None,
+    forecast: Forecast | None,
+    health: Health,
+    board_command: bool,
+    wait_reason: str | None,
+) -> bool:
+    """Draw the board the rules chose, as one full or one region push, or hold.
+
+    Quiet hours hold every redraw but a forced one (a show-now, a pin change).
+    The gap holds every redraw but an urgent event or a show-now. Only slot
+    names, block types and counts are logged, never a value.
+    """
+    if control is None:
+        return False
+    board = next((b for b in control.boards if b.id == decision.board), None)
+    if board is None:
+        return False
+    tz = _local(now, cfg).tzinfo
+    drawn = _load_board_drawn(state, cfg)
+    key = decision.redraw_key
+    same = drawn is not None and drawn.key == key
+    values, views, events = _board_views(
+        board, now, tz, board_data, forecast, sources.forecast_fetched_at(), health,
+        drawn.values if same else None,
+    )
+    fresh_events = events - set(drawn.consumed if drawn else ())
+    epoch = key[2]
+    urgent = bool(fresh_events)
+    forced = decision.forced or state.force_key == key
+    quiet_hold = rules.in_quiet_hours(now, cfg) and not forced
+    bypass_gap = epoch[0] == "hold" and epoch[1] != state.hold_pushed
+    pushes = [t for t in (state.last_push_at, drawn.last_push if drawn else None) if t]
+    last_push = max(pushes, default=None)
+    common = dict(
+        key=key, layout=board.layout, values=values, drawn=drawn, now=now,
+        gap_minutes=control.gap_minutes, last_push=last_push,
+    )
+    plan = plan_board_redraw(
+        **common, urgent=urgent, bypass_gap=bypass_gap, quiet_hold=quiet_hold
+    )
+    if plan[0] == "none":
+        work = plan_board_redraw(**common, bypass_gap=True)[0] != "none"
+        if work:
+            reason = "quiet hours" if quiet_hold else "redraw gap"
+            _log_held(state, reason, "board", board.id)
+            if forced:
+                state.force_key = key
+        else:
+            state.last_held = None
+            state.force_key = None
+        if wait_reason is not None:
+            _write_pending(
+                state, cfg.paths.public, state.cmd_seq, state.cmd_id,
+                "waiting", wait_reason, now, screen="board",
+            )
+        return False
+
+    image = marker.apply(
+        board_screen.render_board(board, board.layout, views, now, tz=tz), health
+    )
+    if board_command:
+        _write_pending(
+            state, cfg.paths.public, state.cmd_seq, state.cmd_id,
+            "changing", None, now, screen="board",
+        )
+    hold = state.board_hold
+    confirm = hold.seq if hold is not None and epoch == ("hold", hold.seq) else None
+    try:
+        outcome = push_planned(
+            display, pusher, state, cfg.paths.public, image, "board", plan, now,
+            applied_seq=confirm,
+        )
+    except Exception:
+        if board_command:
+            _write_pending(
+                state, cfg.paths.public, state.cmd_seq, state.cmd_id,
+                "failed", None, now, screen="board",
+            )
+        raise
+    logger.info("pushed board %s (%s, %s)", board.id, outcome, plan[0])
+    record = after_push(
+        drawn, key, board.layout, values, now, outcome, fired=sorted(fresh_events)
+    )
+    state.board_drawn, state.board_drawn_loaded = record, True
+    _board_store(cfg).save(record)
+    if epoch[0] == "hold":
+        state.hold_pushed = epoch[1]
+    state.last_key = key
+    state.last_held = None
+    state.force_key = None
+    state.shown_identity = None
+    state.pending = None
+    state.last_push_at = now
     return True
 
 
@@ -917,15 +1308,20 @@ def push_planned(
     screen: str,
     plan: tuple,
     now: datetime,
+    applied_seq: int | None = None,
 ) -> str:
     """Draw ``image`` as ``plan`` says, then write the full-frame mirror.
 
     A region push still mirrors the whole new image (``frame.png`` through
-    ``simulate_panel`` and ``frame.json``). Nothing here touches ``pending`` or
-    ``applied_seq``. A ``("none",)`` plan pushes and writes nothing.
+    ``simulate_panel`` and ``frame.json``). It leaves ``pending`` alone. The
+    ``applied_seq`` it is given (a show-now whose board is now on the panel) is
+    recorded only after the push succeeded, so the mirror confirms real work. A
+    ``("none",)`` plan pushes and writes nothing.
     """
     outcome = pusher.push(display, image, plan)
     if outcome != "none":
+        if applied_seq is not None:
+            state.applied_seq = applied_seq
         write_mirror(state, public, image, screen, now)
     return outcome
 
@@ -966,6 +1362,7 @@ def _write_pending(
     pending_state: str,
     reason: str | None,
     now: datetime,
+    screen: str = "art",
 ) -> None:
     """Announce a command's target in ``frame.json`` without a push.
 
@@ -983,7 +1380,7 @@ def _write_pending(
     }
     try:
         path = public / "frame.json"
-        document: dict = {"updated_at": now.isoformat(), "screen": "art"}
+        document: dict = {"updated_at": now.isoformat(), "screen": screen}
         try:
             existing = json.loads(path.read_text())
             if isinstance(existing, dict):
@@ -1043,9 +1440,10 @@ def run_forever(
 
     state = AppState()
     history = ArtHistory(cfg.paths.public / "art-history.json")
+    pusher = RegionPusher(cfg.paths.state / "region-state.json")
     try:
         while True:
-            run_once(state, cfg, sources, display, clock(), history)
+            run_once(state, cfg, sources, display, clock(), history, pusher)
             sleep(cfg.schedule.check_seconds)
     finally:
         if owned_client is not None:
