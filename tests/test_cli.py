@@ -189,6 +189,12 @@ class _FakeSources:
     ):
         return None
 
+    def forecast_fetched_at(self):
+        return None
+
+    def board_data(self, now, wanted):
+        return None
+
     def art(self, now, pinned_piece=None):
         from nightstand.app import ArtView
 

@@ -20,11 +20,14 @@ from __future__ import annotations
 
 import logging
 import math
-from dataclasses import dataclass
+import re
+from dataclasses import dataclass, field
 from datetime import datetime
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import httpx
+
+from nightstand.boards.spec import BLOCKS, LAYOUTS, LIMITS, block_fits
 
 logger = logging.getLogger(__name__)
 
@@ -39,7 +42,7 @@ VALID_KINDS = ("music", "podcast", "audiobook")
 DEFAULT_KINDS = ("music",)
 
 #: What a pin may hold on the frame.
-PIN_TARGETS = ("art", "weather", "now_playing")
+PIN_TARGETS = ("art", "weather", "now_playing", "board")
 
 #: A frame whose quiet hours are explicitly off (``frames[<id>].quiet_hours`` is
 #: ``{"enabled": false}``) is encoded as a zero-length window: ``start == end``,
@@ -101,6 +104,49 @@ class FrameSettings:
     weather_location: WeatherLocation | None = None
 
 
+#: Board and schedule ids follow the hub's pattern.
+_ID = re.compile(r"^[a-z][a-z0-9-]{0,31}$")
+_DAYS = ("mon", "tue", "wed", "thu", "fri", "sat", "sun")
+_DEFAULT_OPTIONS = {
+    "calendar": {"calendars": None},
+    "printer": {"printer": None},
+}
+
+
+@dataclass(frozen=True)
+class BoardSlot:
+    """One filled slot: a block and its options (the full default object)."""
+
+    block: str
+    options: dict = field(default_factory=dict, compare=True, hash=False)
+
+
+@dataclass(frozen=True)
+class Board:
+    """A board: a layout and a block (or ``None``, empty) per slot."""
+
+    id: str
+    name: str
+    layout: str
+    slots: tuple[BoardSlot | None, ...]
+
+
+@dataclass(frozen=True)
+class ScheduleEntry:
+    """When a board owns the frame. ``days`` are weekday numbers (Monday is 0).
+
+    ``start`` and ``end`` are ``HH:MM``; an ``end`` before ``start`` wraps
+    midnight and the window belongs to its start day.
+    """
+
+    id: str
+    board: str
+    days: tuple[int, ...]
+    start: str
+    end: str
+    alternate_art_minutes: int | None = None
+
+
 @dataclass(frozen=True)
 class Pin:
     """The current pin: hold one screen on the frame, ignoring the schedule.
@@ -117,6 +163,7 @@ class Pin:
     until: datetime | None
     seq: int
     set_at: datetime | None
+    board: str | None = None
 
 
 @dataclass(frozen=True)
@@ -125,6 +172,9 @@ class FrameControl:
 
     settings: FrameSettings
     pin: Pin | None
+    boards: tuple[Board, ...] = ()
+    schedule: tuple[ScheduleEntry, ...] = ()
+    gap_minutes: int = LIMITS["gap_default"]
 
 
 def fetch_control(
@@ -150,7 +200,13 @@ def fetch_control(
     shared_quiet = _window(raw_settings.get("quiet_hours"))
     quiet_hours = _frame_quiet_hours(entry, shared_quiet)
     settings = _settings(raw_settings, quiet_hours)
-    return FrameControl(settings=settings, pin=_frame_pin(doc, entry, frame_id))
+    return FrameControl(
+        settings=settings,
+        pin=_frame_pin(doc, entry, frame_id),
+        boards=_boards(doc.get("boards")),
+        schedule=_schedule(entry.get("schedule") if entry else None),
+        gap_minutes=_gap(entry.get("gap_minutes") if entry else None),
+    )
 
 
 def _settings(raw: dict, quiet_hours: tuple[str, str] | None) -> FrameSettings:
@@ -340,13 +396,130 @@ def _pin(value: object) -> Pin | None:
     if not isinstance(raw_seq, int) or isinstance(raw_seq, bool):
         return None
     piece = value.get("piece")
+    board = value.get("board")
+    if what == "board" and not (isinstance(board, str) and board):
+        return None
     return Pin(
         what=what,
         piece=piece if isinstance(piece, str) else None,
         until=_time(value.get("until")),
         seq=raw_seq,
         set_at=_time(value.get("set_at")),
+        board=board if what == "board" else None,
     )
+
+
+def _boards(value: object) -> tuple[Board, ...]:
+    """The boards, each validated alone; a bad board is dropped, never fatal."""
+    if not isinstance(value, list):
+        return ()
+    boards = []
+    for raw in value:
+        board = _board(raw)
+        if board is not None:
+            boards.append(board)
+    return tuple(boards[: LIMITS["boards_max"]])
+
+
+def _board(raw: object) -> Board | None:
+    if not isinstance(raw, dict):
+        return None
+    board_id, name, layout = raw.get("id"), raw.get("name"), raw.get("layout")
+    if not (isinstance(board_id, str) and _ID.match(board_id)):
+        return None
+    if not (
+        isinstance(name, str)
+        and 1 <= len(name.strip()) <= LIMITS["board_name_max"]
+    ):
+        return None
+    if not isinstance(layout, str) or layout not in LAYOUTS:
+        return None
+    sizes = LAYOUTS[layout]
+    slots = raw.get("slots")
+    if not isinstance(slots, list) or len(slots) != len(sizes):
+        return None
+    return Board(
+        id=board_id,
+        name=name.strip(),
+        layout=layout,
+        slots=tuple(_slot(slot, size) for slot, size in zip(slots, sizes, strict=True)),
+    )
+
+
+def _slot(raw: object, size: str) -> BoardSlot | None:
+    """A slot, or ``None`` (empty) when it is empty, unknown, or does not fit."""
+    if not isinstance(raw, dict):
+        return None
+    block = raw.get("block")
+    if not isinstance(block, str) or block not in BLOCKS or not block_fits(block, size):
+        return None
+    options = raw.get("options")
+    default = dict(_DEFAULT_OPTIONS.get(block, {}))
+    if isinstance(options, dict):
+        # Only the keys the block knows survive; the rest read as absent.
+        options = {k: options[k] for k in default if k in options}
+        default.update(options)
+    return BoardSlot(block=block, options=default)
+
+
+def _schedule(value: object) -> tuple[ScheduleEntry, ...]:
+    if not isinstance(value, list):
+        return ()
+    entries = []
+    for raw in value:
+        entry = _entry(raw)
+        if entry is not None:
+            entries.append(entry)
+    return tuple(entries[: LIMITS["schedule_max"]])
+
+
+def _entry(raw: object) -> ScheduleEntry | None:
+    if not isinstance(raw, dict):
+        return None
+    entry_id, board = raw.get("id"), raw.get("board")
+    if not (isinstance(entry_id, str) and entry_id):
+        return None
+    if not (isinstance(board, str) and board):
+        return None
+    days = raw.get("days")
+    if not isinstance(days, list) or not days:
+        return None
+    if not all(isinstance(d, str) and d in _DAYS for d in days):
+        return None
+    if len(set(days)) != len(days):
+        return None
+    start, end = raw.get("start"), raw.get("end")
+    if not (_valid_hhmm(start) and _valid_hhmm(end)) or start == end:
+        return None
+    alternate = raw.get("alternate_art_minutes")
+    if alternate is not None:
+        if isinstance(alternate, bool) or not isinstance(alternate, int):
+            return None
+        if not (
+            LIMITS["alternate_min"] <= alternate <= LIMITS["alternate_max"]
+            and alternate % LIMITS["alternate_step"] == 0
+        ):
+            return None
+    return ScheduleEntry(
+        id=entry_id,
+        board=board,
+        days=tuple(sorted(_DAYS.index(d) for d in days)),
+        start=start,
+        end=end,
+        alternate_art_minutes=alternate,
+    )
+
+
+def _gap(value: object) -> int:
+    """The gap in minutes (5 to 60 in steps of 5), else the default 5."""
+    if isinstance(value, bool) or not isinstance(value, int):
+        return LIMITS["gap_default"]
+    if (
+        LIMITS["gap_min"] <= value <= LIMITS["gap_max"]
+        and value % LIMITS["gap_step"] == 0
+    ):
+        return value
+    return LIMITS["gap_default"]
 
 
 def _valid_hhmm(value: object) -> bool:

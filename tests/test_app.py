@@ -83,6 +83,10 @@ class FakeSources:
         self.forecast_pinned_weather = None
         self.forecast_weather_location = _UNSET
         self.art_pinned_piece = _UNSET
+        self.forecast_at = None
+        self.art_view_hold = None
+        self.board_doc = None
+        self.board_data_calls: list = []
 
     def now_playing(self):
         return self.np
@@ -109,8 +113,18 @@ class FakeSources:
     def art(self, now, pinned_piece=None):
         self.art_pinned_piece = pinned_piece
         return ArtView(
-            piece=self.art_piece, forced=self.art_forced, seq=self.art_seq
+            piece=self.art_piece,
+            forced=self.art_forced,
+            seq=self.art_seq,
+            board_hold=self.art_view_hold,
         )
+
+    def forecast_fetched_at(self):
+        return self.forecast_at
+
+    def board_data(self, now, wanted):
+        self.board_data_calls.append((now, wanted))
+        return self.board_doc
 
     def commit_art(self, now):
         # A fixed-piece fake has no rotation to advance; the real wiring is

@@ -1,0 +1,223 @@
+"""The redraw planner: when and how a board reaches the panel.
+
+Pure apart from ``BoardDrawnStore``, which persists what was last drawn.
+
+The rules, in order:
+
+1. Nothing to draw (same board, same layout, every shown value unchanged, and the
+   last full refresh under three hours old) gives ``("none",)``.
+2. Quiet hours hold every redraw, urgent or not, unless the caller marks the
+   cycle as a command or a pin change (it then passes ``quiet_hold=False``).
+3. Nothing redraws within ``gap_minutes`` of the last push (tile or full, of any
+   screen) unless an urgent event happened (the garage opening, a print failing)
+   or the caller bypasses the gap (a show-now command).
+4. A new board, a new window, hold or pin instance, a changed layout, a missing
+   record, or a full refresh older than ``BOARD_FULL_REFRESH_S`` is a full
+   redraw, once the gap allows.
+5. Otherwise changed slots wait for the gap and go out in one push: the bounding
+   box of their tiles through ``display.plan_redraw``, which becomes a full
+   redraw when it covers more than half the panel.
+
+The region counters and the 4 hour backstop live in ``display.RegionPusher``;
+the planner's 3 hour full refresh is the board's own, scheduled one.
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+import os
+import tempfile
+from collections.abc import Sequence
+from dataclasses import dataclass
+from datetime import datetime, timedelta
+from pathlib import Path
+
+from nightstand.boards.layouts import PANEL_SIZE, SLOTS
+from nightstand.boards.shown import ShownValue, is_urgent
+from nightstand.display import plan_redraw
+
+logger = logging.getLogger(__name__)
+
+#: A full redraw at least this often while a board is up.
+BOARD_FULL_REFRESH_S = 3 * 3600
+
+DRAWN_FILE = "board-drawn.json"
+
+
+@dataclass(frozen=True)
+class BoardDrawn:
+    """What the panel shows of the board: its key, layout and shown values.
+
+    ``values`` maps a slot index to its shown value. ``last_push`` and
+    ``last_full`` are when the board last reached the panel, and when it last did
+    so as a full redraw.
+    """
+
+    key: tuple
+    layout: str
+    values: dict[int, ShownValue]
+    last_push: datetime | None
+    last_full: datetime | None
+
+
+def plan_board_redraw(
+    *,
+    key: tuple,
+    layout: str,
+    values: dict[int, ShownValue],
+    drawn: BoardDrawn | None,
+    now: datetime,
+    gap_minutes: int,
+    last_push: datetime | None = None,
+    urgent: bool = False,
+    bypass_gap: bool = False,
+    quiet_hold: bool = False,
+) -> tuple:
+    """``("none",)``, ``("region", box)`` or ``("full",)`` for this cycle."""
+    full = (
+        drawn is None
+        or drawn.key != key
+        or drawn.layout != layout
+        or set(drawn.values) != set(values)
+        or drawn.last_full is None
+        or (now - drawn.last_full).total_seconds() >= BOARD_FULL_REFRESH_S
+    )
+    changed = (
+        []
+        if drawn is None
+        else [i for i, v in values.items() if drawn.values.get(i) != v]
+    )
+    if not full and not changed:
+        return ("none",)
+    if quiet_hold:
+        return ("none",)
+    if (
+        not (urgent or bypass_gap)
+        and last_push is not None
+        and now - last_push < timedelta(minutes=gap_minutes)
+    ):
+        return ("none",)
+    if full:
+        return ("full",)
+    slots = SLOTS[layout]
+    return plan_redraw([slots[i].box for i in changed], PANEL_SIZE)
+
+
+def after_push(
+    drawn: BoardDrawn | None,
+    key: tuple,
+    layout: str,
+    values: dict[int, ShownValue],
+    now: datetime,
+    outcome: str,
+) -> BoardDrawn:
+    """The record after a push that ``RegionPusher`` reported as ``outcome``."""
+    if outcome == "full" or drawn is None:
+        last_full = now
+    else:
+        last_full = drawn.last_full
+    return BoardDrawn(
+        key=key, layout=layout, values=dict(values), last_push=now, last_full=last_full
+    )
+
+
+def is_any_urgent(
+    blocks: Sequence[str | None],
+    previous: dict[int, ShownValue] | None,
+    new: dict[int, ShownValue],
+) -> bool:
+    """Whether any slot's change from ``previous`` to ``new`` is an urgent event."""
+    if previous is None:
+        return False
+    for index, block in enumerate(blocks):
+        if block is None or index not in new:
+            continue
+        if is_urgent(block, previous.get(index), new[index]):
+            return True
+    return False
+
+
+class BoardDrawnStore:
+    """``board-drawn.json`` in the state directory. Atomic; bad means full next."""
+
+    def __init__(self, path: Path) -> None:
+        self._path = Path(path)
+
+    def load(self) -> BoardDrawn | None:
+        try:
+            doc = json.loads(self._path.read_text())
+            return BoardDrawn(
+                key=_tuplify(doc["key"]),
+                layout=_layout(doc["layout"]),
+                values={
+                    int(index): _tuplify(value)
+                    for index, value in doc["values"].items()
+                },
+                last_push=_stamp(doc["last_push"]),
+                last_full=_stamp(doc["last_full"]),
+            )
+        except (OSError, ValueError, KeyError, TypeError, AttributeError):
+            return None
+
+    def save(self, record: BoardDrawn) -> bool:
+        """Write the record; ``False`` (never an exception) when it cannot."""
+        document = {
+            "key": record.key,
+            "layout": record.layout,
+            "values": {str(i): v for i, v in record.values.items()},
+            "last_push": record.last_push.isoformat() if record.last_push else None,
+            "last_full": record.last_full.isoformat() if record.last_full else None,
+        }
+        try:
+            self._path.parent.mkdir(parents=True, exist_ok=True)
+            fd, tmp = tempfile.mkstemp(
+                dir=self._path.parent, prefix=".board-drawn-", suffix=".tmp"
+            )
+            try:
+                with os.fdopen(fd, "w") as handle:
+                    json.dump(document, handle)
+                os.replace(tmp, self._path)
+            except OSError:
+                try:
+                    os.unlink(tmp)
+                except OSError:
+                    pass
+                raise
+        except OSError as error:
+            logger.warning("board drawn record write failed: %s", error)
+            return False
+        return True
+
+    def clear(self) -> None:
+        """Forget the record: the panel no longer shows the board."""
+        try:
+            self._path.unlink()
+        except FileNotFoundError:
+            pass
+        except OSError as error:
+            logger.debug("board record could not be removed: %s", error)
+
+
+def _layout(value: object) -> str:
+    if not isinstance(value, str) or value not in SLOTS:
+        raise ValueError("unknown layout")
+    return value
+
+
+def _stamp(value: object) -> datetime | None:
+    if value is None:
+        return None
+    if not isinstance(value, str):
+        raise ValueError("bad stamp")
+    parsed = datetime.fromisoformat(value)
+    if parsed.tzinfo is None:
+        raise ValueError("naive stamp")
+    return parsed
+
+
+def _tuplify(value: object) -> object:
+    """JSON lists back into the tuples the reducers produce."""
+    if isinstance(value, list):
+        return tuple(_tuplify(item) for item in value)
+    return value
