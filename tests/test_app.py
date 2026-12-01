@@ -85,6 +85,7 @@ class FakeSources:
         self.art_pinned_piece = _UNSET
         self.forecast_at = None
         self.art_view_hold = None
+        self.art_view_expired = None
         self.board_doc = None
         self.board_data_calls: list = []
 
@@ -117,6 +118,7 @@ class FakeSources:
             forced=self.art_forced,
             seq=self.art_seq,
             board_hold=self.art_view_hold,
+            board_expired=self.art_view_expired,
         )
 
     def forecast_fetched_at(self):

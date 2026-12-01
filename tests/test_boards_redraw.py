@@ -223,17 +223,6 @@ def test_a_block_going_stale_redraws_its_tile_and_returning_redraws_again():
 # --- urgent slots -------------------------------------------------------------
 
 
-def test_urgent_slots_finds_a_garage_opening_and_a_failed_print():
-    blocks = ["calendar", "time", "garage", "litter", "temp", "printer", "claude"]
-    new = vals(v2=("garage", "opening"))
-    assert redraw.is_any_urgent(blocks, drawn().values, new)
-    assert not redraw.is_any_urgent(blocks, drawn().values, vals())
-    printer_prev = drawn(values=vals(v5=("printer", "printing", 30, 60, False)))
-    failed = vals(v5=("printer", "failed", 30, 60, True))
-    assert redraw.is_any_urgent(blocks, printer_prev.values, failed)
-    assert not redraw.is_any_urgent(blocks, None, failed)
-
-
 # --- persistence and restart --------------------------------------------------
 
 

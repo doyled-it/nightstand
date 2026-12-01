@@ -12,14 +12,18 @@ into its key, and nothing here logs a value.
 
 | block    | the value changes when                                              |
 |----------|---------------------------------------------------------------------|
-| calendar | the visible events change (start, title hash, calendar), or an event |
-|          | is within 10 minutes of starting, or is on                           |
-| garage   | the door state changes (open, closed, opening, closing)              |
-| litter   | the state word, the drawer in 10% steps, or online changes           |
-| printer  | state, percent in 10% steps, minutes left in 15 minute steps         |
-| claude   | a limit moves a 5% step, or its reset time changes by a minute       |
-| temp     | the indoor temperature changes by a whole degree                     |
-| weather  | the half hour bucket turns                                           |
+| calendar | the visible events change (start, title hash, calendar), a calendar's |
+|          | colour or stale flag changes, an event comes within 10 minutes of     |
+|          | starting ("soon"), or starts ("now"): two flips per event            |
+| garage   | the door state, link, obstruction or lockout changes                 |
+| litter   | the state word, drawer or litter level in 10% steps, drawer full, or |
+|          | online changes                                                       |
+| printer  | state, percent in 10% steps, minutes left in 15 minute steps, the    |
+|          | age bucket of a finished or failed print, online, or the urgent flag |
+| claude   | a gauge (five_hour, weekly) moves a 5% step or its reset changes by  |
+|          | a minute                                                             |
+| temp     | the indoor temperature (whole degrees), target or mode changes       |
+| weather  | the forecast's current temperature, description, high or low changes |
 | time     | the render time passes a quarter hour                                |
 """
 
@@ -30,7 +34,7 @@ import math
 from collections.abc import Hashable
 from datetime import UTC, datetime, timedelta, tzinfo
 
-from nightstand.sources.boarddata import BlockDoc, num, text
+from nightstand.sources.boarddata import BlockDoc, flag, num, text
 from nightstand.sources.weather import Forecast
 
 #: How far ahead an event counts as "soon" (flips the calendar marker).
@@ -42,6 +46,10 @@ TIME_STEP_MINUTES = 15
 GARAGE_STATES = ("open", "closed", "opening", "closing")
 
 ShownValue = Hashable
+
+#: The health marker is a pseudo slot, so a marker change is a planned redraw of
+#: its corner like any other change, never a silent divergence of the mirror.
+MARKER_SLOT = -1
 
 
 def calendar_event_count(rect_size: tuple[int, int]) -> int:
@@ -78,14 +86,26 @@ def shown_value(
     forecast: Forecast | None = None,
     forecast_at: datetime | None = None,
 ) -> ShownValue:
-    """The shown value of one block at ``now``."""
+    """The shown value of one block at ``now``.
+
+    Total: a reducer that raises on odd data reads as a stale block.
+    """
+    try:
+        return _shown_value(
+            block, options, doc, now, tz, rect_size, forecast, forecast_at
+        )
+    except Exception:  # never let a bad value stop the board; never log it
+        return stale_value(None)
+
+
+def _shown_value(block, options, doc, now, tz, rect_size, forecast, forecast_at):
     if block == "time":
         floored = floor_time(now, tz)
         return ("time", floored.date().isoformat(), floored.hour, floored.minute)
     if block == "weather":
-        return _weather(now, tz, forecast, forecast_at)
+        return _weather(now, forecast, forecast_at)
     if doc is None or doc.is_stale(now):
-        return stale_value(doc.as_of if doc is not None else None)
+        return stale_value(doc.as_of if doc is not None and doc.data else None)
     reducer = _REDUCERS.get(block)
     if reducer is None:
         return ("unknown", block)
@@ -93,27 +113,37 @@ def shown_value(
 
 
 def stale_value(as_of: datetime | None) -> ShownValue:
+    """``("stale", minute of the last good data)``, or ``("stale", None)``.
+
+    A block with no data has no last good minute: its envelope's ``as_of`` may
+    move every minute (keepalives) and must not redraw the tile.
+    """
     return ("stale", _minute(as_of))
 
 
 def _minute(stamp: datetime | None) -> str | None:
     if stamp is None:
         return None
-    return stamp.astimezone(UTC).strftime("%Y-%m-%dT%H:%MZ")
+    try:
+        return stamp.astimezone(UTC).strftime("%Y-%m-%dT%H:%MZ")
+    except (OverflowError, ValueError):
+        return None
 
 
 def _weather(
-    now: datetime,
-    tz: tzinfo | None,
-    forecast: Forecast | None,
-    forecast_at: datetime | None,
+    now: datetime, forecast: Forecast | None, forecast_at: datetime | None
 ) -> ShownValue:
     if forecast is None or forecast_at is None:
-        return stale_value(forecast_at)
+        return stale_value(None)
     if now - forecast_at > WEATHER_STALE_AFTER:
         return stale_value(forecast_at)
-    local = now.astimezone(tz) if tz is not None else now
-    return ("weather", local.date().isoformat(), local.hour, local.minute // 30)
+    return (
+        "weather",
+        forecast.now_temp,
+        forecast.description,
+        forecast.high,
+        forecast.low,
+    )
 
 
 # --- calendar -----------------------------------------------------------------
@@ -121,7 +151,9 @@ def _weather(
 
 def _calendar(data: dict, options: dict, now: datetime, rect_size) -> ShownValue:
     wanted = options.get("calendars")
-    wanted = set(wanted) if isinstance(wanted, list) else None
+    wanted = (
+        {c for c in wanted if isinstance(c, str)} if isinstance(wanted, list) else None
+    )
     timed, all_day = [], []
     raw_events = data.get("events")
     for raw in raw_events if isinstance(raw_events, list) else []:
@@ -136,7 +168,31 @@ def _calendar(data: dict, options: dict, now: datetime, rect_size) -> ShownValue
     timed.sort(key=lambda item: (item[0], item[1][1]))
     visible = timed[: calendar_event_count(rect_size)]
     marked = tuple(key + (_marker(start, now),) for start, key in visible)
-    return ("calendar", marked, tuple(sorted(key for _, key in all_day)))
+    return (
+        "calendar",
+        marked,
+        tuple(sorted(key for _, key in all_day)),
+        _calendars(data),
+    )
+
+
+def _calendars(data: dict) -> tuple:
+    """Each linked calendar's colour and stale flag, which the tile draws."""
+    raw = data.get("calendars")
+    out = []
+    for item in raw if isinstance(raw, list) else []:
+        if not isinstance(item, dict) or not isinstance(item.get("id"), str):
+            continue
+        color = item.get("color")
+        stale = item.get("stale")
+        out.append(
+            (
+                item["id"],
+                color if isinstance(color, str) else None,
+                stale if isinstance(stale, bool) else None,
+            )
+        )
+    return tuple(sorted(out))
 
 
 def _event(raw: object):
@@ -175,55 +231,90 @@ def _stamp(value: object) -> datetime | None:
 # --- the other blocks ---------------------------------------------------------
 
 
+def _step(value: float | None, size: int) -> int | None:
+    return None if value is None else int(value) // size * size
+
+
 def _garage(data: dict, options, now, rect_size) -> ShownValue:
     state = text(data, "state")
-    return ("garage", state if state in GARAGE_STATES else "unknown")
+    return (
+        "garage",
+        state if state in GARAGE_STATES else "unknown",
+        flag(data, "obstruction"),
+        flag(data, "lockout"),
+        flag(data, "link_up"),
+    )
 
 
 def _litter(data: dict, options, now, rect_size) -> ShownValue:
     word = text(data, "state_text") or text(data, "state")
-    drawer = num(data, "drawer_percent")
-    online = data.get("online")
     return (
         "litter",
         word,
-        None if drawer is None else int(drawer) // 10 * 10,
-        online if isinstance(online, bool) else None,
+        _step(num(data, "drawer_percent"), 10),
+        _step(num(data, "litter_percent"), 10),
+        flag(data, "drawer_full"),
+        flag(data, "online"),
     )
+
+
+def age_bucket(then: datetime | None, now: datetime) -> str | None:
+    """How long ago ``then`` was, coarsely: 15 minute buckets up to 2 hours, then
+    whole hours up to 2 days, then days. Moves when the tile's text would."""
+    if then is None:
+        return None
+    minutes = max(0, int((now - then).total_seconds() // 60))
+    if minutes < 120:
+        return f"m{minutes // 15 * 15}"
+    if minutes < 48 * 60:
+        return f"h{minutes // 60}"
+    return f"d{minutes // 1440}"
 
 
 def _printer(data: dict, options, now, rect_size) -> ShownValue:
     state = text(data, "state")
-    percent = num(data, "percent")
-    left = num(data, "minutes_left")
+    ended = None
+    if state in ("finished", "failed"):
+        ended = _stamp(data.get(f"{state}_at"))
     return (
         "printer",
         state,
-        None if percent is None else int(percent) // 10 * 10,
-        None if left is None else int(left) // 15 * 15,
-        state == "failed",
+        _step(num(data, "percent"), 10),
+        _step(num(data, "minutes_left"), 15),
+        age_bucket(ended, now),
+        flag(data, "online"),
+        data.get("urgent") == "print_failed",
     )
+
+
+#: The pinned Claude block schema: two gauges, by id.
+CLAUDE_GAUGES = ("five_hour", "weekly")
 
 
 def _claude(data: dict, options, now, rect_size) -> ShownValue:
     limits = data.get("limits")
-    steps = []
+    found: dict[str, tuple] = {}
     for limit in limits if isinstance(limits, list) else []:
+        if not isinstance(limit, dict):
+            continue
+        gauge = limit.get("id")
+        if gauge not in CLAUDE_GAUGES or gauge in found:
+            continue
         percent = num(limit, "percent")
-        reset = _stamp(limit.get("resets_at")) if isinstance(limit, dict) else None
-        steps.append(
-            (
-                text(limit, "label"),
-                None if percent is None else int(percent) // 5 * 5,
-                _minute(reset),
-            )
-        )
-    return ("claude", tuple(steps))
+        if percent is None or not 0 <= percent <= 100:
+            continue  # a bad percent reads as "no data" for that gauge
+        found[gauge] = (_step(percent, 5), _minute(_stamp(limit.get("resets_at"))))
+    return ("claude",) + tuple(found.get(g) for g in CLAUDE_GAUGES)
 
 
 def _temp(data: dict, options, now, rect_size) -> ShownValue:
-    degrees = num(data, "temp_f")
-    return ("temp", None if degrees is None else math.floor(degrees + 0.5))
+    degrees, target = num(data, "temp_f"), num(data, "target_f")
+    return (
+        "temp",
+        None if degrees is None else math.floor(degrees + 0.5),
+        None if target is None else math.floor(target + 0.5),
+        text(data, "mode"),
+    )
 
 
 _REDUCERS = {
@@ -239,23 +330,34 @@ _REDUCERS = {
 # --- urgent events ------------------------------------------------------------
 
 
-def is_urgent(block: str, previous: ShownValue | None, new: ShownValue) -> bool:
-    """Whether the change from ``previous`` to ``new`` may break the gap.
+def urgent_event(
+    block: str,
+    previous: ShownValue | None,
+    new: ShownValue,
+    data: dict | None,
+) -> str | None:
+    """The id of an urgent event between two FRESH values, else ``None``.
 
-    Two events are urgent: the garage door starting to open, and a print
-    failing. Nothing drawn before (``previous`` is ``None``) is never urgent, and
-    a stale value is never an urgent event itself.
+    Two events may break the gap. The printer: the hub's ``urgent`` field going
+    from null to ``"print_failed"`` (a cancelled print has ``urgent`` null and is
+    never urgent). The garage: fresh closed or closing to fresh opening or open.
+    Either side stale, or nothing drawn before, is never an event, so a flapping
+    source or a restart cannot fire one. The id (``failed_at`` for a print,
+    ``since`` for the door) is remembered by the caller so an event fires once.
     """
-    if previous is None or not isinstance(new, tuple) or new[0] == "stale":
-        return False
-    if block == "garage":
-        if new[1] not in ("opening", "open"):
-            return False
-        if previous[0] == "stale":
-            return new[1] == "opening"
-        return previous[1] in ("closed", "closing")
-    if block == "printer":
-        failed = new[-1] is True
-        was_failed = previous[0] == "printer" and previous[-1] is True
-        return failed and not was_failed
-    return False
+    if (
+        previous is None
+        or not isinstance(previous, tuple)
+        or not isinstance(new, tuple)
+        or previous[0] == "stale"
+        or new[0] == "stale"
+        or data is None
+    ):
+        return None
+    if block == "printer" and new[0] == "printer" and previous[0] == "printer":
+        if new[-1] is True and previous[-1] is not True:
+            return f"printer:{text(data, 'failed_at') or ''}"
+    if block == "garage" and new[0] == "garage" and previous[0] == "garage":
+        if new[1] in ("opening", "open") and previous[1] in ("closed", "closing"):
+            return f"garage:{text(data, 'since') or new[1]}"
+    return None

@@ -18,7 +18,13 @@ from nightstand.sources.framecontrol import Board, BoardSlot
 
 LA = ZoneInfo("America/Los_Angeles")
 NOW = datetime(2026, 11, 30, 9, 43, 12, tzinfo=LA)  # a Monday; shows 9:30
-TOLERANCE = 0.03
+# The renders use the bundled Inter at large sizes, and on this machine they match
+# their goldens exactly (0 pixels). 0.05 percent (192 of 384000 pixels) leaves
+# room for arm64 vs x86_64 glyph-edge noise and nothing more: a wrong time digit
+# differs by 0.19 to 0.93 percent and a missing stale strip by over 1 percent, so
+# neither can hide in it (see the two tests that pin that below). If CI on x86_64
+# shows noise above this, raise it only as far as the measured number.
+TOLERANCE = 0.0005
 
 # One block per slot index, each fitting its size in every layout.
 BLOCKS_BY_SIZE = {
@@ -168,3 +174,17 @@ def test_tiles_stay_inside_their_slots():
     for x, y in [(0, 0), (799, 479), (370, 5), (581, 200)]:
         assert not inside.getpixel((x, y))
         assert image.convert("RGB").getpixel((x, y)) == PURE["white"]
+
+
+def test_a_wrong_hour_digit_fails_the_golden(assert_golden):
+    board = a_board("dense")
+    wrong = render_board(board, "dense", views(board), NOW.replace(hour=8), tz=LA)
+    with pytest.raises(AssertionError):
+        assert_golden(wrong, "board_dense.png", tolerance=TOLERANCE)
+
+
+def test_a_missing_stale_strip_fails_the_golden(assert_golden):
+    board = a_board("dense", time_at=1)
+    missing = render_board(board, "dense", views(board, stale={0}), NOW, tz=LA)
+    with pytest.raises(AssertionError):
+        assert_golden(missing, "board_dense_stale.png", tolerance=TOLERANCE)

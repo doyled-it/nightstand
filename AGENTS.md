@@ -275,7 +275,9 @@ resumes. It bypasses the gap and quiet hours as commands do, is never replayed (
 and confirms with `applied_seq` once the board is on the panel. `pending` follows
 the existing rules (`changing` before the push, `failed` on error, `waiting` with
 reason `game`, `pin` or `screen` when another screen holds the frame). The hold is
-held in memory only: a restart inside the ten minutes forgets it.
+capped to ten minutes from the frame's first sight, so a clock behind the hub's cannot
+stretch it; one already over reports `pending` failed. It also runs under an art pin.
+The hold is held in memory only: a restart inside the ten minutes forgets it.
 
 **Pin.** A pin with `what: "board"` shows its board until `until` and bypasses the
 schedule. It still obeys the gap. A new pin (higher `seq`) redraws once in quiet
@@ -283,7 +285,11 @@ hours; if the gap holds that redraw back, it stays forced until it is drawn.
 
 **Gap and quiet hours.** Nothing redraws within `gap_minutes` (5 to 60, default 5,
 this frame's own) of the last push of any screen, except an urgent event (the garage
-opening, a print failing) or a show-now. Quiet hours hold every board redraw,
+opening, a print failing) or a show-now. An urgent event is detected only between
+two fresh values: the printer's `urgent` going from null to `"print_failed"` (a
+cancelled print has `urgent` null and is never urgent), or the garage going from
+closed or closing to opening or open. A stale flip or a restart cannot fire one:
+the consumed event id (`failed_at`, `since`) is kept in `board-drawn.json`. Quiet hours hold every board redraw,
 urgent ones too, except a show-now and a pin change; a game still updates.
 
 **Shown values** (`boards/shown.py`). Each block's data reduces to a small hashable
@@ -291,21 +297,28 @@ value, and a slot redraws only when its value changes:
 
 | block | value changes when |
 |---|---|
-| calendar | the visible events change (start, title hash, calendar) for the slot's count (3 wide, 6 or 5 large), the all-day set changes, or an event is within 10 minutes of starting or on |
-| garage | the state changes (open, closed, opening, closing) |
-| litter | the state word, the drawer in 10% steps, or online changes |
-| printer | the state, percent in 10% steps, or minutes left in 15 minute steps changes |
-| claude | a limit moves a 5% step, or a reset time changes by a minute |
-| temp (indoor) | the whole degree changes |
-| weather | the half-hour bucket turns (the forecast is fetched by the frame) |
+| calendar | the visible events change (start, title hash, calendar) for the slot's count (3 wide, 6 or 5 large), the all-day set, a calendar's colour or stale flag changes, an event comes within 10 minutes of starting ("soon"), or starts ("now"): two flips per event |
+| garage | the state (open, closed, opening, closing), link, obstruction or lockout changes |
+| litter | the state word, the drawer or litter level in 10% steps, drawer full, or online changes |
+| printer | the state, percent (10% steps), minutes left (15 minute steps), online, the urgent flag, or the age bucket of a finished or failed print (15 minutes up to 2 hours, then hours, then days) changes |
+| claude | a gauge (`five_hour`, `weekly`) moves a 5% step or its reset time changes by a minute |
+| temp (indoor) | the whole degree, the target or the mode changes |
+| weather | the forecast's current temperature, description, high or low changes |
 | time | the render time passes a quarter hour |
+| marker | the health marker appears or clears: a pseudo slot with its own corner box, so the mirror never diverges from the panel |
 
 A stale block (`now - as_of > stale_after_s`, `as_of` missing, or `data` null; the
-forecast after two hours without a fetch) has the value `("stale", as_of minute)`,
-so going stale and coming back each count as a change. The printer and Claude data
-shapes are the frame's assumption until the hub publishes them: printer
-`{state, percent, minutes_left}`, claude `{limits: [{label, percent, resets_at}]}`.
-Unknown keys read as absent and a wrong type reads as null.
+forecast after two hours without a fetch) has the value `("stale", minute of the last
+good data)`, or `("stale", None)` when `data` is null (the envelope's moving `as_of`
+never counts), so going stale and coming back each count as a change. Every reducer
+is total: numbers must be finite and under 1e9, a bad calendar id is dropped, and a
+reducer that raises reads as stale. The Claude block is pinned with the hub and the
+Mac feed: `blocks.claude.data = {"limits": [{"id": "five_hour" | "weekly", "label":
+"5 hours" | "Week", "percent": int 0 to 100 (percent used), "resets_at": ISO-8601 with
+offset}]}`, `stale_after_s` 600, `data: null` when there is none. Unknown ids are
+ignored and a missing or invalid gauge shows "no data". Printer data follows the hub's
+printer block (`state`, `percent`, `minutes_left`, `urgent`, `online`, `finished_at`,
+`failed_at`). Unknown keys read as absent and a wrong type reads as null.
 
 **Redraws** (`boards/redraw.py`). The planner compares the new values with the ones
 last drawn and returns none, one region, or a full redraw. Changed values wait for
@@ -315,7 +328,10 @@ percent of the panel. A new board, a new window, hold or pin, a layout change or
 missing record is a full redraw. A full redraw happens at least every three hours
 while a board is up (`BOARD_FULL_REFRESH_S`); `RegionPusher` keeps its own backstop
 (12 regions in a row, 4 hours). A tile push blocks for about 30 seconds like a full
-one. Any other screen reaching the panel forgets the board record. A missed
+one. A clock that stepped back (a stamp more than a minute ahead of now, in memory or in
+`board-drawn.json`) never blocks a push: it is planned full and the stamps reset; the
+data poller treats a negative elapsed time as due. Any other screen reaching the panel
+forgets the board record. A missed
 `frame-control.json` read keeps using the last good boards and schedule for 15
 minutes, so a hub blip does not flip a board to art and back.
 
@@ -330,8 +346,9 @@ board id, the push kind and the plan.
 
 **Mirror.** A board push writes `frame.png` and `frame.json` with `screen: "board"`
 like any push. Weather for a weather block is fetched as the morning screen does
-(the shared city from `frame-control.json`) only while a board this frame schedules,
-pins or holds has a weather block.
+(the shared city from `frame-control.json`) only while a board
+that is up or about to be has a weather block: the board of a schedule window active
+now or opening within 30 minutes, the pinned board, or the held board.
 
 ## External hosts (allowlist)
 

@@ -34,7 +34,7 @@ from datetime import datetime, timedelta
 from pathlib import Path
 
 from nightstand.boards.layouts import PANEL_SIZE, SLOTS
-from nightstand.boards.shown import ShownValue, is_urgent
+from nightstand.boards.shown import MARKER_SLOT, ShownValue
 from nightstand.display import plan_redraw
 
 logger = logging.getLogger(__name__)
@@ -43,6 +43,16 @@ logger = logging.getLogger(__name__)
 BOARD_FULL_REFRESH_S = 3 * 3600
 
 DRAWN_FILE = "board-drawn.json"
+
+#: A stamp this far ahead of ``now`` means the clock stepped back (or the record
+#: is bad): the push is allowed, planned full, and the stamps reset.
+CLOCK_SLACK = timedelta(minutes=1)
+
+#: How many consumed urgent events a record remembers.
+CONSUMED_KEEP = 8
+
+#: The corner the health marker is drawn in (``screens/marker.py``).
+MARKER_BOX = (778, 8, 792, 22)
 
 
 @dataclass(frozen=True)
@@ -59,6 +69,9 @@ class BoardDrawn:
     values: dict[int, ShownValue]
     last_push: datetime | None
     last_full: datetime | None
+    #: Ids of urgent events already acted on, so a restart or a stale flip
+    #: cannot fire one again.
+    consumed: tuple[str, ...] = ()
 
 
 def plan_board_redraw(
@@ -75,8 +88,18 @@ def plan_board_redraw(
     quiet_hold: bool = False,
 ) -> tuple:
     """``("none",)``, ``("region", box)`` or ``("full",)`` for this cycle."""
+    future = [
+        t
+        for t in (
+            last_push,
+            drawn.last_push if drawn else None,
+            drawn.last_full if drawn else None,
+        )
+        if t is not None and t - now > CLOCK_SLACK
+    ]
     full = (
-        drawn is None
+        bool(future)
+        or drawn is None
         or drawn.key != key
         or drawn.layout != layout
         or set(drawn.values) != set(values)
@@ -93,7 +116,7 @@ def plan_board_redraw(
     if quiet_hold:
         return ("none",)
     if (
-        not (urgent or bypass_gap)
+        not (urgent or bypass_gap or future)
         and last_push is not None
         and now - last_push < timedelta(minutes=gap_minutes)
     ):
@@ -101,7 +124,8 @@ def plan_board_redraw(
     if full:
         return ("full",)
     slots = SLOTS[layout]
-    return plan_redraw([slots[i].box for i in changed], PANEL_SIZE)
+    boxes = [MARKER_BOX if i == MARKER_SLOT else slots[i].box for i in changed]
+    return plan_redraw(boxes, PANEL_SIZE)
 
 
 def after_push(
@@ -111,31 +135,25 @@ def after_push(
     values: dict[int, ShownValue],
     now: datetime,
     outcome: str,
+    fired: Sequence[str] = (),
 ) -> BoardDrawn:
-    """The record after a push that ``RegionPusher`` reported as ``outcome``."""
-    if outcome == "full" or drawn is None:
+    """The record after a push that ``RegionPusher`` reported as ``outcome``.
+
+    ``fired`` are the urgent events this push acted on; they are remembered.
+    """
+    if outcome == "full" or drawn is None or drawn.last_full - now > CLOCK_SLACK:
         last_full = now
     else:
         last_full = drawn.last_full
+    consumed = ((drawn.consumed if drawn else ()) + tuple(fired))[-CONSUMED_KEEP:]
     return BoardDrawn(
-        key=key, layout=layout, values=dict(values), last_push=now, last_full=last_full
+        key=key,
+        layout=layout,
+        values=dict(values),
+        last_push=now,
+        last_full=last_full,
+        consumed=consumed,
     )
-
-
-def is_any_urgent(
-    blocks: Sequence[str | None],
-    previous: dict[int, ShownValue] | None,
-    new: dict[int, ShownValue],
-) -> bool:
-    """Whether any slot's change from ``previous`` to ``new`` is an urgent event."""
-    if previous is None:
-        return False
-    for index, block in enumerate(blocks):
-        if block is None or index not in new:
-            continue
-        if is_urgent(block, previous.get(index), new[index]):
-            return True
-    return False
 
 
 class BoardDrawnStore:
@@ -156,6 +174,7 @@ class BoardDrawnStore:
                 },
                 last_push=_stamp(doc["last_push"]),
                 last_full=_stamp(doc["last_full"]),
+                consumed=_consumed(doc.get("consumed")),
             )
         except (OSError, ValueError, KeyError, TypeError, AttributeError):
             return None
@@ -168,6 +187,7 @@ class BoardDrawnStore:
             "values": {str(i): v for i, v in record.values.items()},
             "last_push": record.last_push.isoformat() if record.last_push else None,
             "last_full": record.last_full.isoformat() if record.last_full else None,
+            "consumed": list(record.consumed),
         }
         try:
             self._path.parent.mkdir(parents=True, exist_ok=True)
@@ -197,6 +217,14 @@ class BoardDrawnStore:
             pass
         except OSError as error:
             logger.debug("board record could not be removed: %s", error)
+
+
+def _consumed(value: object) -> tuple[str, ...]:
+    if value is None:
+        return ()
+    if not isinstance(value, list) or not all(isinstance(v, str) for v in value):
+        raise ValueError("bad consumed list")
+    return tuple(value)
 
 
 def _layout(value: object) -> str:

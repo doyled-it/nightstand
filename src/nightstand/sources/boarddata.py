@@ -16,6 +16,7 @@ only and are never logged.
 from __future__ import annotations
 
 import logging
+import math
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 
@@ -29,6 +30,9 @@ _TIMEOUT = 5.0
 POLL_INTERVAL = timedelta(seconds=30)
 
 _DEFAULT_STALE_AFTER_S = 300
+
+#: Numbers beyond this are garbage, not readings; they read as absent.
+_NUM_LIMIT = 1e9
 
 #: Board block types whose data lives under a different key in the file.
 _DATA_KEY = {"temp": "indoor"}
@@ -115,7 +119,12 @@ def num(data: object, key: str) -> float | None:
     value = data.get(key)
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         return None
-    return value
+    try:
+        if not math.isfinite(value):
+            return None
+    except OverflowError:
+        return None
+    return value if abs(value) <= _NUM_LIMIT else None
 
 
 def text(data: object, key: str) -> str | None:
@@ -163,8 +172,10 @@ class BoardDataPoller:
 
     def poll(self, now: datetime, wanted: bool) -> BoardData | None:
         """The latest document. Fetches only when ``wanted`` and 30 s are due."""
+        # A negative elapsed time (the clock stepped back) counts as due.
         if wanted and (
-            self._attempted_at is None or now - self._attempted_at >= POLL_INTERVAL
+            self._attempted_at is None
+            or not timedelta(0) <= now - self._attempted_at < POLL_INTERVAL
         ):
             self._attempted_at = now
             fresh = fetch_board_data(self._client, self._host)

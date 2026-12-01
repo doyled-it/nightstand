@@ -218,11 +218,6 @@ def test_printer_steps():
     assert value("printer", printer(state="paused")) != base
 
 
-def test_printer_failed_is_flagged_urgent_in_the_value():
-    assert value("printer", printer(state="failed"))[-1] is True
-    assert value("printer", printer())[-1] is False
-
-
 # --- claude -------------------------------------------------------------------
 
 
@@ -239,19 +234,6 @@ def claude(five=62, week=35, reset="2026-11-30T12:10:00-08:00"):
             ]
         }
     )
-
-
-def test_claude_limits_step_by_five_percent():
-    base = value("claude", claude())
-    assert value("claude", claude(five=64)) == base
-    assert value("claude", claude(five=65)) != base
-    assert value("claude", claude(week=40)) != base
-
-
-def test_claude_reset_time_to_the_minute():
-    base = value("claude", claude())
-    assert value("claude", claude(reset="2026-11-30T12:10:30-08:00")) == base
-    assert value("claude", claude(reset="2026-11-30T12:11:00-08:00")) != base
 
 
 # --- indoor temperature -------------------------------------------------------
@@ -277,18 +259,6 @@ def a_forecast(now_temp=60):
         sunset=None,
         uv_peak=3,
         uv_peak_time=None,
-    )
-
-
-def test_weather_follows_the_existing_half_hour_bucket():
-    f = a_forecast()
-    at = NOW - timedelta(minutes=5)
-    a = value("weather", None, NOW.replace(minute=40), forecast=f, weather_at=at)
-    assert a == value(
-        "weather", None, NOW.replace(minute=59), forecast=f, weather_at=at
-    )
-    assert a != value(
-        "weather", None, NOW.replace(minute=0, hour=10), forecast=f, weather_at=at
     )
 
 
@@ -343,35 +313,6 @@ def test_missing_envelope_is_stale():
 # --- urgent -------------------------------------------------------------------
 
 
-def test_garage_opening_is_urgent_but_closing_is_not():
-    closed = ("garage", "closed")
-    assert shown.is_urgent("garage", closed, ("garage", "opening"))
-    assert shown.is_urgent("garage", closed, ("garage", "open"))
-    assert not shown.is_urgent("garage", ("garage", "open"), ("garage", "closing"))
-    assert not shown.is_urgent("garage", ("garage", "open"), ("garage", "open"))
-    assert not shown.is_urgent("garage", ("garage", "closed"), ("garage", "closed"))
-
-
-def test_garage_already_open_is_not_urgent_again():
-    assert not shown.is_urgent("garage", ("garage", "opening"), ("garage", "open"))
-
-
-def test_a_print_failing_is_urgent_once():
-    working = value("printer", printer())
-    failed = value("printer", printer(state="failed"))
-    assert shown.is_urgent("printer", working, failed)
-    assert not shown.is_urgent("printer", failed, failed)
-    assert shown.is_urgent("printer", None, failed) is False  # nothing drawn before
-
-
-def test_other_blocks_are_never_urgent():
-    assert not shown.is_urgent("litter", ("litter", "a"), ("litter", "b"))
-
-
-def test_urgent_ignores_stale_values():
-    assert not shown.is_urgent("garage", ("garage", "closed"), ("stale", None))
-
-
 # --- titles never reach a log -------------------------------------------------
 
 
@@ -379,3 +320,42 @@ def test_reducing_logs_nothing(caplog):
     caplog.set_level(logging.DEBUG)
     cal_value(BASE)
     assert "Planning" not in caplog.text
+
+
+def test_weather_follows_the_forecast_content_not_the_clock():
+    f = a_forecast()
+    at = NOW - timedelta(minutes=5)
+    a = value("weather", None, NOW.replace(minute=40), forecast=f, weather_at=at)
+    assert a == value(
+        "weather", None, NOW.replace(hour=10, minute=0), forecast=f, weather_at=at
+    )
+    assert a != value(
+        "weather", None, NOW, forecast=a_forecast(now_temp=61), weather_at=at
+    )
+
+
+def test_garage_obstruction_lockout_and_link_are_part_of_the_value():
+    base = value("garage", doc({"state": "closed"}))
+    for field in ("obstruction", "lockout"):
+        assert value("garage", doc({"state": "closed", field: True})) != base
+    assert value("garage", doc({"state": "closed", "link_up": False})) != base
+
+
+def test_litter_level_and_full_drawer_are_part_of_the_value():
+    base = value("litter", litter())
+    assert value("litter", litter(litter_percent=15)) != base
+    assert value("litter", litter(drawer_full=True)) != base
+
+
+def test_temp_target_and_mode_are_part_of_the_value():
+    base = value("temp", doc({"temp_f": 70, "target_f": 72, "mode": "heat"}))
+    assert value("temp", doc({"temp_f": 70, "target_f": 73, "mode": "heat"})) != base
+    assert value("temp", doc({"temp_f": 70, "target_f": 72, "mode": "cool"})) != base
+
+
+def test_printer_online_and_urgent_are_part_of_the_value():
+    base = value("printer", printer())
+    assert value("printer", printer(online=False)) != base
+    assert value("printer", printer(state="failed", urgent="print_failed")) != value(
+        "printer", printer(state="failed")
+    )

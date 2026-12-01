@@ -79,9 +79,11 @@ class RegionDisplay(RecordingDisplay):
     def __init__(self):
         super().__init__()
         self.regions: list[tuple] = []
+        self.region_images: list = []
 
     def push_region(self, img, box, *, speed=None):
         self.regions.append(box)
+        self.region_images.append(img)
 
 
 class Rig:
@@ -425,19 +427,20 @@ def test_board_data_is_wanted_inside_and_just_before_a_window(rig):
     assert [w for _, w in rig.sources.board_data_calls] == [False, True, False]
 
 
-def test_weather_is_fetched_only_when_a_scheduled_board_has_a_weather_block(rig):
+def test_weather_is_fetched_only_for_a_window_up_or_about_to_open(rig):
     rig.run()
-    assert rig.sources.forecast_pinned_weather is False
+    assert rig.sources.forecast_pinned_weather is False  # no weather block
     weather = a_board("wx", blocks=("weather", "time", None, None, None, None))
-    rig.sources.control = control(
-        boards=[a_board(), weather],
-        schedule=[
-            window(),
-            replace(window(board="wx"), id="s2", start="18:00", end="19:00"),
-        ],
-    )
+    only_wx = [window(board="wx", start="18:00", end="19:00")]
+    rig.sources.control = control(boards=[a_board(), weather], schedule=only_wx)
     rig.run(minutes(1))
-    assert rig.sources.forecast_pinned_weather is True
+    assert rig.sources.forecast_pinned_weather is False  # hours before the window
+    soon = [window(board="wx", start="12:20", end="13:00")]
+    rig.sources.control = control(boards=[a_board(), weather], schedule=soon)
+    rig.run(minutes(2))
+    assert rig.sources.forecast_pinned_weather is True  # opens within 30 minutes
+    rig.run(minutes(70))
+    assert rig.sources.forecast_pinned_weather is False  # window over
 
 
 # --- control blips, restart, privacy ------------------------------------------
@@ -584,3 +587,247 @@ def test_live_board_data_is_fetched_only_when_wanted(tmp_path):
     assert sources.board_data(NOON, True) is not None and len(requests) == 1
     sources.board_data(NOON + timedelta(seconds=10), True)
     assert len(requests) == 1
+
+
+# --- fix round 1: the reviewer's simulation cases -------------------------------
+
+
+def pboard():
+    return a_board("p", blocks=("time", "temp", "garage", "printer", None, None))
+
+
+def pdoc(at, state="failed", urgent=None, as_of="at", data="data", failed_at="F1"):
+    stamp = at.isoformat() if as_of == "at" else as_of
+    body = {
+        "state": state,
+        "percent": 40,
+        "minutes_left": 30,
+        "urgent": urgent,
+        "failed_at": failed_at,
+    }
+    return parse_board_data(
+        {
+            "version": 1,
+            "blocks": {
+                "indoor": {
+                    "as_of": at.isoformat(),
+                    "stale_after_s": 100000,
+                    "data": {"temp_f": 70},
+                },
+                "garage": {
+                    "as_of": at.isoformat(),
+                    "stale_after_s": 100000,
+                    "data": {"state": "closed"},
+                },
+                "printer": {
+                    "as_of": stamp,
+                    "stale_after_s": 120,
+                    "data": body if data == "data" else None,
+                },
+            },
+        }
+    )
+
+
+@pytest.fixture
+def prig(tmp_path):
+    r = Rig(tmp_path)
+    r.sources.control = control(boards=[pboard()], schedule=[window(board="p")])
+    return r
+
+
+def under_gap_pairs(rig_, times):
+    return sum(
+        1
+        for a, b in zip(times, times[1:], strict=False)
+        if b - a < timedelta(minutes=5)
+    )
+
+
+def test_a_flapping_failed_printer_never_pushes_under_the_gap(prig):
+    pushes = []
+    prig.sources.board_doc = pdoc(NOON, state="printing")
+    prig.run(NOON)
+    for step in range(1, 240):
+        t = NOON + timedelta(seconds=35 * step)
+        fresh = step % 2 == 0
+        # Alternately fresh and stale reads of a printer that failed (urgent once).
+        urgent = "print_failed" if step >= 2 else None
+        prig.sources.board_doc = pdoc(
+            t if fresh else t - timedelta(seconds=500),
+            state="failed",
+            urgent=urgent,
+            as_of="at",
+        )
+        before = prig.pushes()
+        prig.run(t)
+        if prig.pushes() > before:
+            pushes.append(t)
+    assert under_gap_pairs(prig, [NOON] + pushes) <= 1  # the urgent one only
+
+
+def test_a_restart_with_a_failed_printer_and_no_as_of_does_not_fire_urgent(prig):
+    prig.sources.board_doc = pdoc(NOON, state="failed", urgent="print_failed")
+    prig.run(NOON)
+    start = prig.pushes()
+    # Hub restarted: failed restored with as_of null, then fresh failed again.
+    prig.sources.board_doc = pdoc(
+        NOON, state="failed", as_of=None, urgent="print_failed"
+    )
+    fresh = AppState()
+    prig.run(minutes(1), state=fresh)
+    prig.sources.board_doc = pdoc(minutes(2), state="failed", urgent="print_failed")
+    prig.run(minutes(2), state=fresh)
+    assert prig.pushes() - start <= 1  # at most the stale flip once the gap allows
+    assert not any(
+        b - a < timedelta(minutes=5)
+        for a, b in [(NOON, minutes(1)), (NOON, minutes(2))]
+        if prig.pushes() - start > 1
+    )
+
+
+def test_an_urgent_print_failure_breaks_the_gap_exactly_once(prig):
+    prig.sources.board_doc = pdoc(NOON, state="printing")
+    prig.run(NOON)
+    prig.sources.board_doc = pdoc(minutes(1), state="failed", urgent="print_failed")
+    assert prig.run(minutes(1))  # inside the gap, urgent
+    prig.sources.board_doc = pdoc(minutes(2), state="failed", urgent="print_failed")
+    assert not prig.run(minutes(2))
+    consumed = json.loads((prig.cfg.paths.state / "board-drawn.json").read_text())
+    assert consumed["consumed"] == ["printer:F1"]
+
+
+def test_a_cancelled_print_does_not_break_the_gap(prig):
+    prig.sources.board_doc = pdoc(NOON, state="printing")
+    prig.run(NOON)
+    prig.sources.board_doc = pdoc(minutes(1), state="failed", urgent=None)
+    assert not prig.run(minutes(1))
+
+
+def test_null_printer_data_with_a_moving_as_of_never_redraws(prig):
+    prig.sources.board_doc = pdoc(NOON, data=None)
+    prig.run(NOON)
+    start = prig.pushes()
+    for minute in range(1, 40):
+        t = NOON + timedelta(minutes=minute)
+        board_doc_ = pdoc(t, data=None)
+        prig.sources.board_doc = board_doc_
+        prig.run(t)
+    # Only the time block's 15 minute flips and the temp/garage going stale count.
+    assert prig.pushes() - start <= 4
+
+
+def test_nan_and_infinity_in_board_data_never_stop_the_loop(prig):
+    nan, inf = float("nan"), float("inf")
+    prig.sources.board_doc = parse_board_data(
+        {
+            "blocks": {
+                "indoor": {
+                    "as_of": NOON.isoformat(),
+                    "stale_after_s": 600,
+                    "data": {"temp_f": nan, "target_f": inf},
+                },
+                "garage": {
+                    "as_of": NOON.isoformat(),
+                    "stale_after_s": 600,
+                    "data": {"state": "open", "position": inf},
+                },
+                "printer": {
+                    "as_of": NOON.isoformat(),
+                    "stale_after_s": 600,
+                    "data": {"state": "printing", "percent": nan, "minutes_left": inf},
+                },
+            }
+        }
+    )
+    assert prig.run(NOON)
+
+
+def test_a_clock_step_back_does_not_freeze_the_board(rig):
+    rig.run(NOON.replace(hour=14))
+    rig.sources.board_doc = board_doc(temp=75.0, at=NOON)
+    # The clock stepped back two hours (NTP): the board still redraws.
+    assert rig.run(NOON)
+
+
+def test_a_far_future_record_does_not_block_the_board(rig):
+    from nightstand.boards.redraw import BoardDrawn, BoardDrawnStore
+
+    rig.run()
+    store = BoardDrawnStore(rig.cfg.paths.state / "board-drawn.json")
+    rec = store.load()
+    future = datetime(2099, 1, 1, tzinfo=UTC)
+    store.save(BoardDrawn(rec.key, rec.layout, rec.values, future, future))
+    rig.sources.board_doc = board_doc(temp=80.0, at=minutes(1))
+    assert rig.run(minutes(1), state=AppState())
+
+
+def test_a_health_marker_change_redraws_its_corner_and_the_mirror_matches(rig):
+    from nightstand.models import Health
+
+    rig.run()
+    full = rig.display.shown[-1]
+    rig.sources.health_obj = Health(problems=("hub",))
+    assert not rig.run(minutes(2))  # inside the gap: it waits like any change
+    assert rig.run(minutes(6))
+    left, top, right, bottom = rig.display.regions[-1]
+    assert left <= 778 and right >= 792 and top <= 8 and bottom >= 22
+    # The panel is the first full image with the pushed region pasted on; the
+    # mirror (frame.png) must show that same composed state.
+    pushed = rig.display.region_images[-1]
+    panel = full.copy()
+    panel.paste(pushed.crop((left, top, right, bottom)), (left, top))
+    from nightstand.palette import simulate_panel
+
+    mirror = Image.open(rig.public / "frame.png").convert("RGB")
+    assert mirror.tobytes() == simulate_panel(panel).tobytes()
+
+
+def test_show_board_under_a_game_writes_pending_on_the_board_screen(rig):
+    rig.sources.game_state = GameState(
+        game_pk=1,
+        status="live",
+        away=Team(id=133, abbrev="ATH", runs=1),
+        home=Team(id=135, abbrev="SD", runs=2),
+        inning=3,
+        inning_state="Top",
+        summary="",
+        ended_at=None,
+    )
+    rig.sources.control = control(schedule=[])
+    rig.sources.art_view_hold = hold_view()
+    rig.run()
+    assert rig.frame()["pending"]["reason"] == "game"
+
+
+def test_an_expired_show_now_tells_the_page_it_failed(rig):
+    rig.sources.control = control(schedule=[])
+    rig.sources.art_view_expired = hold_view(until=NOON - timedelta(minutes=1))
+    rig.run()
+    pending = rig.frame()["pending"]
+    assert (pending["seq"], pending["state"]) == (7, "failed")
+
+
+def test_show_board_under_an_art_pin_still_forms_the_hold(tmp_path):
+    until = NOON + timedelta(minutes=10)
+    sources, doc = _live(tmp_path, _show_board(5, until))
+    sources.art(NOON, "a.png")  # pinned art; the startup command is the baseline
+    doc["command"] = _show_board(6, until)
+    view = sources.art(NOON, "a.png")
+    assert view.board_hold == rules.BoardHold("desk", until, 6)
+    assert sources.art(NOON, "a.png").board_hold is None  # not applied twice
+
+
+def test_a_hold_is_capped_to_ten_minutes_from_first_sight(tmp_path):
+    sources, doc = _live(tmp_path, None)
+    sources.art(NOON)
+    doc["command"] = _show_board(6, NOON + timedelta(hours=3))
+    assert sources.art(NOON).board_hold.until == NOON + timedelta(minutes=10)
+
+
+def test_a_hold_already_over_on_first_sight_is_reported_expired(tmp_path):
+    sources, doc = _live(tmp_path, None)
+    sources.art(NOON)
+    doc["command"] = _show_board(6, NOON - timedelta(minutes=1))
+    view = sources.art(NOON)
+    assert view.board_hold is None and view.board_expired.seq == 6
