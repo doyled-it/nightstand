@@ -224,7 +224,7 @@ def test_the_calendar_lists_as_many_events_as_the_slot_allows(monkeypatch):
         ]
 
     assert len(titles("wide")) == 3
-    assert len(titles("large-456")) == 5
+    assert len(titles("large-456")) == 6
     assert len(titles("large-776")) == 6
 
 
@@ -458,6 +458,7 @@ def _junk(rng: random.Random, depth=0):
     choices = [
         None, True, False, 0, -1, -(10**12), 10**30, 1.5, -2.5, float("nan"),
         float("inf"), float("-inf"), "", "x", HUGE, "é" * 500, "‮\x00",
+        "Dentist \U0001f9b7 \U0001f9ff" * 40,
         "2026-11-30T09:00:00-08:00", "2026-11-30T09:00:00", "#zzzzzz", "#00ff00",
         [], {},
     ]  # fmt: skip
@@ -502,7 +503,9 @@ def _junk_event(rng):
         "calendar": rng.choice(["cal-1", "cal-9", None, 5, HUGE]),
         "start": rng.choice([iso(NOW), "bad", None, iso(NOW + timedelta(minutes=5))]),
         "end": rng.choice([iso(NOW + timedelta(hours=1)), "bad", None, 4]),
-        "title": rng.choice(["Dentist", HUGE, "", None, 7, "a b " * 400, "\x00\n"]),
+        "title": rng.choice(
+            ["Dentist", "\U0001f9b7" * 30, HUGE, "", None, 7, "a b " * 400, "\x00\n"]
+        ),
         "all_day": rng.choice([True, False, None, "yes"]),
     }
 

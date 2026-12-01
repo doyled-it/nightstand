@@ -227,7 +227,8 @@ def _since(value: ShownValue, tz: tzinfo | None) -> str | None:
         return None
     try:
         when = datetime.strptime(value[1], "%Y-%m-%dT%H:%MZ").replace(tzinfo=UTC)
-        return clock_time(when.astimezone(tz) if tz is not None else when)
+        local = when.astimezone(tz) if tz is not None else when
+        return f"{local.hour}:{local.minute:02d}"
     except (TypeError, ValueError, OverflowError):
         return None
 

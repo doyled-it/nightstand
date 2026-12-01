@@ -81,4 +81,4 @@ def test_the_runtime_search_is_fast_enough_for_a_pi():
 
     start = time.perf_counter()
     tints.Tints().color("#7a3fbf")
-    assert time.perf_counter() - start < 1.0
+    assert time.perf_counter() - start < 0.1

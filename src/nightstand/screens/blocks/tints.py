@@ -17,16 +17,16 @@ colored dots reads as colored noise.
 
 ``MIXES`` holds the precomputed mix of every target (``compute_mix`` is the
 search, pinned against the table by a test). Calendar colors come from the hub at
-run time, so ``Tints`` runs the same search for those (about 50 ms each on a
-laptop, cached per color). Dithered pixels are pure inks, so a tile never renders
-a color outside the six.
+run time, so ``Tints`` runs the coarse search (``RUNTIME_STEP``) for those,
+cached per color in a bounded cache. Dithered pixels are pure inks, so a tile
+never renders a color outside the six.
 """
 
 from __future__ import annotations
 
 import math
 import re
-from functools import cache
+from functools import cache, lru_cache
 from itertools import combinations
 
 from PIL import Image, ImageChops
@@ -35,6 +35,10 @@ from nightstand.palette import PANEL, PURE, RGB
 
 BAYER = 8
 CELLS = BAYER * BAYER
+#: Run-time colors (a calendar's own) search in steps of this many of the 64
+#: cells: 16 times fewer candidates than the exact search the fixed targets use,
+#: and still deterministic. Pixels never depend on a time budget or cache state.
+RUNTIME_STEP = 4
 #: A calendar color the hub did not give (or gave badly) draws as this target.
 FALLBACK = "track"
 _HEX = re.compile(r"#[0-9a-fA-F]{6}")
@@ -275,9 +279,9 @@ class Tints:
         return self._mixes.items()
 
 
-@cache
+@lru_cache(maxsize=64)
 def _runtime_mix(hex_: str) -> tuple[tuple[str, int], ...]:
-    return compute_mix(hex_)
+    return compute_mix(hex_, RUNTIME_STEP)
 
 
 def apply_tints(img: Image.Image, tints: Tints) -> Image.Image:

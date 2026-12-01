@@ -5,6 +5,7 @@ markers and each calendar's stale flag, and the document for what the value only
 hashes (titles) or does not carry (the calendar colors). The events are the ones
 ``shown.calendar_items`` lists, so the tile and its shown value agree.
 
+Times are 24 hour ("13:30"), and an event on a later local day carries "Tmrw".
 A running event carries a red "Now" chip, one starting within 10 minutes a yellow
 "Soon" chip. The first row is drawn inverse (black). A calendar's color is
 dithered (``tints``); the all-day strip and the dots use it, a calendar that
@@ -18,11 +19,15 @@ from __future__ import annotations
 
 import math
 
-from nightstand.boards.shown import Event, calendar_event_count, calendar_items
+from nightstand.boards.shown import (
+    Event,
+    calendar_event_count,
+    calendar_items,
+    is_later_day,
+)
 from nightstand.screens.blocks.common import field
 from nightstand.screens.blocks.kit import K, Look, Pen, R, W, Y, cap
 from nightstand.screens.blocks.tints import T
-from nightstand.text import clock_time
 
 _ALL_DAY_META = 26
 
@@ -52,29 +57,43 @@ def look(view, slot, context) -> Look:
     if _is_wide(slot):
         items = _items(view, slot, context)
         if items.all_day:
-            meta = _short(f"All day: {items.all_day[0].title}", _ALL_DAY_META)
+            first = items.all_day[0]
+            lead = "Tmrw all day" if _later(first, context) else "All day"
+            meta = _short(f"{lead}: {first.title}", _ALL_DAY_META)
     return Look(band=T("band_calendar"), meta=meta)
 
 
-def _calendars(data: dict) -> dict[str, tuple[str | None, bool]]:
-    """Each linked calendar's color hex (or None) and whether it is stale."""
+def _calendars(view, data: dict) -> dict[str, tuple[str | None, bool]]:
+    """Each linked calendar's color hex (or None) and whether it is stale.
+
+    Read from the shown value (already one entry per id, the first in sorted
+    order); a value that is not that shape falls back to the document the same way.
+    """
     out: dict[str, tuple[str | None, bool]] = {}
-    raw = data.get("calendars")
-    for item in raw if isinstance(raw, list) else []:
-        if isinstance(item, dict) and isinstance(item.get("id"), str):
-            color = item.get("color")
-            out[item["id"]] = (
-                color if isinstance(color, str) else None,
-                item.get("stale") is True,
-            )
+    entries = field(view.value, 3)
+    if not isinstance(entries, tuple):
+        raw = data.get("calendars")
+        entries = tuple(
+            (i.get("id"), i.get("color"), i.get("stale"))
+            for i in (raw if isinstance(raw, list) else [])
+            if isinstance(i, dict) and isinstance(i.get("id"), str)
+        )
+    for entry in entries:
+        if isinstance(entry, tuple) and len(entry) == 3 and isinstance(entry[0], str):
+            color = entry[1] if isinstance(entry[1], str) else None
+            out.setdefault(entry[0], (color, entry[2] is True))
     return out
+
+
+def _later(event: Event, context) -> bool:
+    return is_later_day(event.start, context.now, context.tz)
 
 
 def _markers(view, events: tuple[Event, ...], context) -> list[str | None]:
     marked = field(view.value, 1)
     if isinstance(marked, tuple) and len(marked) == len(events):
         try:
-            return [m[3] for m in marked]
+            return [m[4] for m in marked]
         except (TypeError, IndexError):
             pass
     out = []
@@ -89,7 +108,18 @@ def _markers(view, events: tuple[Event, ...], context) -> list[str | None]:
 
 def _clock(event: Event, context) -> str:
     start = event.start.astimezone(context.tz) if context.tz else event.start
-    return clock_time(start)
+    return f"{start.hour}:{start.minute:02d}"
+
+
+def _days(view, events: tuple[Event, ...], context) -> list[bool]:
+    """Whether each visible event is on a later local day, from the shown value."""
+    marked = field(view.value, 1)
+    if isinstance(marked, tuple) and len(marked) == len(events):
+        try:
+            return [m[3] is True for m in marked]
+        except (TypeError, IndexError):
+            pass
+    return [_later(e, context) for e in events]
 
 
 def render(draw, tile, view, context) -> None:
@@ -98,8 +128,9 @@ def render(draw, tile, view, context) -> None:
     slot = tile.slot
     data = _data(view)
     items = calendar_items(data, view.options, context.now, (slot.w, slot.h))
-    calendars = _calendars(data)
+    calendars = _calendars(view, data)
     markers = _markers(view, items.visible, context)
+    days = _days(view, items.visible, context)
     wide = _is_wide(slot)
 
     def dot(cx, cy, r, calendar, on_black) -> None:
@@ -129,7 +160,8 @@ def render(draw, tile, view, context) -> None:
         dot(ix + 16, y + 14, 7, first.calendar, False)
         extra = f" +{len(items.all_day) - 1}" if len(items.all_day) > 1 else ""
         font = p.font("bold", 19)
-        label = p.clip(f"All day: {first.title}", font, iw - 44 - p.tw(extra, font))
+        lead = "Tmrw all day" if _later(first, context) else "All day"
+        label = p.clip(f"{lead}: {first.title}", font, iw - 44 - p.tw(extra, font))
         d.text(
             (ix + 32, y + 14 + cap(19) / 2),
             label + extra,
@@ -187,7 +219,12 @@ def render(draw, tile, view, context) -> None:
         col = W if inverse else K
         if inverse:
             p.d.rounded_rectangle([x0, y0, x0 + cw - 1, y0 + rh - 4], 9, fill=K)
-        p.mid(x0 + 10, mid, _clock(event, context), p.font("black", 25), col)
+        stamp = _clock(event, context)
+        if days[i]:  # a small "Tmrw" over the time
+            p.top(x0 + 10, mid - 17, "Tmrw", p.font("bold", 14), col)
+            p.top(x0 + 10, mid - 3, stamp, p.font("black", 25), col)
+        else:
+            p.mid(x0 + 10, mid, stamp, p.font("black", 25), col)
         dot(x0 + 104, mid, 8, event.calendar, inverse)
         right = x0 + cw - 10
         if markers[i]:
