@@ -39,7 +39,7 @@ from datetime import UTC, datetime, tzinfo
 from PIL import Image, ImageDraw, ImageFont
 
 from nightstand.boards.layouts import PANEL_SIZE, SLOTS, Slot
-from nightstand.boards.shown import ShownValue, floor_time
+from nightstand.boards.shown import CALENDAR_EMPTY, ShownValue, floor_time
 from nightstand.palette import PURE, RGB, to_six_colors
 from nightstand.screens.blocks import BLOCK_LOOKS as _LOOKS
 from nightstand.screens.blocks import BLOCK_RENDERERS as _LOOK_RENDERERS
@@ -258,6 +258,8 @@ def _is_live(block: str, view: BlockView) -> bool:
     if block == "time":
         return True
     value = view.value
+    if block == "calendar" and value == CALENDAR_EMPTY:
+        return True  # no calendars linked yet: live and empty
     return isinstance(value, tuple) and value[:1] == (block,)
 
 

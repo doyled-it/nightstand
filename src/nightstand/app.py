@@ -621,6 +621,10 @@ class AppState:
     #: ``force_key`` remembers a forced board redraw the gap held back.
     board_hold: rules.BoardHold | None = None
     hold_pushed: int | None = None
+    #: The seq of the latest show_board and when this frame first saw it, so a
+    #: board with a weather block can wait up to ``HOLD_WEATHER_WAIT`` for the
+    #: forecast before its first push.
+    hold_seen: tuple[int, datetime] | None = None
     board_drawn: BoardDrawn | None = None
     board_drawn_loaded: bool = False
     last_push_at: datetime | None = None
@@ -793,6 +797,17 @@ def _run_once(
     np = rules.now_playing_for_frame(np_raw, kinds, pin)
     game_state = sources.game()
     weather_location = settings.weather_location if settings is not None else None
+    # The art control is read before the forecast decision, so a show_board seen
+    # for the first time counts as a hold in ``_boards_need_weather`` this cycle.
+    pinned_piece = pin.piece if pin is not None and pin.what == "art" else None
+    art_view = sources.art(now, pinned_piece)
+    art_piece = art_view.piece
+    if art_view.board_hold is not None:
+        state.board_hold = art_view.board_hold
+        if state.hold_seen is None or state.hold_seen[0] != art_view.board_hold.seq:
+            state.hold_seen = (art_view.board_hold.seq, now)
+    if state.board_hold is not None and now >= state.board_hold.until:
+        state.board_hold = None
     forecast = sources.forecast(
         now,
         cfg,
@@ -800,14 +815,6 @@ def _run_once(
         pinned_weather=(pin is not None and pin.what == "weather")
         or _boards_need_weather(boards_from, pin, state.board_hold, now, cfg),
     )
-    pinned_piece = pin.piece if pin is not None and pin.what == "art" else None
-    art_view = sources.art(now, pinned_piece)
-    art_piece = art_view.piece
-
-    if art_view.board_hold is not None:
-        state.board_hold = art_view.board_hold
-    if state.board_hold is not None and now >= state.board_hold.until:
-        state.board_hold = None
     ctx = rules.Context(
         now_playing=np,
         game=game_state,
@@ -969,6 +976,39 @@ def _run_once(
     return True
 
 
+#: How long a first show_board whose board has a weather block waits for the
+#: forecast before it pushes with what it has (the stale look is the fallback).
+HOLD_WEATHER_WAIT = timedelta(seconds=25)
+
+
+def _awaiting_forecast(
+    state: AppState,
+    board: framecontrol.Board,
+    values: dict[int, tuple],
+    epoch: tuple,
+    now: datetime,
+) -> bool:
+    """Whether a show-now that is not on the panel yet should wait for weather.
+
+    It waits only while a weather slot reads stale and under 25 seconds have
+    passed since the frame first saw the command. It is a decision retried each
+    cycle, never a sleep. A clock that stepped back ends the wait.
+    """
+    if epoch[0] != "hold" or epoch[1] == state.hold_pushed:
+        return False
+    if state.hold_seen is None or state.hold_seen[0] != epoch[1]:
+        return False
+    waiting = any(
+        slot is not None
+        and slot.block == "weather"
+        and isinstance(values.get(index), tuple)
+        and values[index][:1] == ("stale",)
+        for index, slot in enumerate(board.slots)
+    )
+    elapsed = now - state.hold_seen[1]
+    return waiting and timedelta(0) <= elapsed < HOLD_WEATHER_WAIT
+
+
 def _boards_source(
     state: AppState, control: FrameControl | None, now: datetime
 ) -> FrameControl | None:
@@ -1082,6 +1122,9 @@ def _board_views(
             )
             if event is not None:
                 events.add(event)
+        if previous is not None and filled.block == "weather":
+            if shown.weather_event(previous.get(index), value):
+                events.add("weather")
         views.append(
             board_screen.BlockView(
                 filled.block,
@@ -1129,8 +1172,21 @@ def _run_board(
         board, now, tz, board_data, forecast, sources.forecast_fetched_at(), health,
         drawn.values if same else None,
     )
-    fresh_events = events - set(drawn.consumed if drawn else ())
     epoch = key[2]
+    # A forecast arriving under a held board is urgent once per hold (it reuses
+    # the planner's ``urgent`` flag); on any other board it waits for the gap.
+    events.discard("weather")
+    if epoch[0] == "hold" and _weather_arrived(board, drawn if same else None, values):
+        events.add(f"weather:{epoch[1]}")
+    fresh_events = events - set(drawn.consumed if drawn else ())
+    if _awaiting_forecast(state, board, values, epoch, now):
+        _log_held(state, "weather wait", "board", board.id)
+        if board_command:
+            _write_pending(
+                state, cfg.paths.public, state.cmd_seq, state.cmd_id,
+                "changing", None, now, screen="board",
+            )
+        return False
     urgent = bool(fresh_events)
     forced = decision.forced or state.force_key == key
     quiet_hold = rules.in_quiet_hours(now, cfg) and not forced
@@ -1198,6 +1254,20 @@ def _run_board(
     state.pending = None
     state.last_push_at = now
     return True
+
+
+def _weather_arrived(
+    board: framecontrol.Board, drawn: BoardDrawn | None, values: dict[int, tuple]
+) -> bool:
+    """Whether a weather slot went from stale (drawn) to live (now)."""
+    if drawn is None:
+        return False
+    return any(
+        slot is not None
+        and slot.block == "weather"
+        and shown.weather_event(drawn.values.get(index), values.get(index))
+        for index, slot in enumerate(board.slots)
+    )
 
 
 def _box_changed(state: AppState, cfg: Config, piece: ArtPiece) -> bool:

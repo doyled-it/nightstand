@@ -511,7 +511,8 @@ def test_the_calendar_lists_as_many_events_as_the_slot_allows(monkeypatch):
 
 def test_an_empty_calendar_says_so(monkeypatch):
     drawn = spy(monkeypatch)
-    tile("calendar", "wide", data={"calendars": [], "events": []})
+    linked = [{"id": "cal-1", "color": "#3b7dd8", "stale": False}]
+    tile("calendar", "wide", data={"calendars": linked, "events": []})
     assert "No events" in drawn
 
 

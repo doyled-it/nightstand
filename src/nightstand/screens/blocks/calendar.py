@@ -21,6 +21,7 @@ from __future__ import annotations
 import math
 
 from nightstand.boards.shown import (
+    CALENDAR_EMPTY,
     Event,
     calendar_event_count,
     calendar_items,
@@ -54,9 +55,13 @@ def _short(text: str, limit: int) -> str:
     return text if len(text) <= limit else text[: limit - 1].rstrip() + "…"
 
 
+def _no_calendars(view) -> bool:
+    return view.value == CALENDAR_EMPTY
+
+
 def look(view, slot, context) -> Look:
     meta = None
-    if _is_wide(slot):
+    if _is_wide(slot) and not _no_calendars(view):
         items = _items(view, slot, context)
         if items.all_day:
             first = items.all_day[0]
@@ -138,6 +143,11 @@ def render(draw, tile, view, context) -> None:
     p = Pen(draw, context.fonts)
     ix, iy, iw, ih, ink = tile.ix, tile.iy, tile.iw, tile.ih, tile.ink
     slot = tile.slot
+    if _no_calendars(view):
+        word = "No calendars yet"
+        f = p.fit(word, "black", iw - 16, ih * 0.3, 40, 14)
+        p.top(ix + iw / 2, iy + (ih - cap(f.size)) / 2, word, f, ink, "m")
+        return
     data = _data(view)
     items = calendar_items(data, view.options, context.now, (slot.w, slot.h))
     calendars = _calendars(view, data)
