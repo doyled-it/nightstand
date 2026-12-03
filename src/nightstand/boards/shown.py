@@ -109,6 +109,10 @@ def _shown_value(block, options, doc, now, tz, rect_size, forecast, forecast_at)
         return ("time", floored.date().isoformat(), floored.hour, floored.minute)
     if block == "weather":
         return _weather(now, forecast, forecast_at)
+    if block == "calendar" and _no_calendars(doc):
+        # The hub publishes an empty calendar block with ``as_of`` null until the
+        # first calendar is added. That is live and empty, not stale.
+        return CALENDAR_EMPTY
     if doc is None or doc.data is None:
         return stale_value(None)
     reducer = _REDUCERS.get(block)
@@ -130,6 +134,16 @@ def _reduce(block, reducer, data, options, now, rect_size, tz) -> ShownValue:
     if block == "calendar":
         return _calendar(data, options, now, rect_size, tz)
     return reducer(data, options, now, rect_size)
+
+
+#: The shown value of a calendar block with no calendars linked yet.
+CALENDAR_EMPTY: ShownValue = ("calendar-empty",)
+
+
+def _no_calendars(doc: BlockDoc | None) -> bool:
+    data = doc.data if doc is not None else None
+    calendars = data.get("calendars") if isinstance(data, dict) else None
+    return isinstance(calendars, list) and not calendars
 
 
 def stale_value(
@@ -426,6 +440,20 @@ _REDUCERS = {
     "claude": _claude,
     "temp": _temp,
 }
+
+
+def weather_event(previous: object, new: object) -> bool:
+    """A weather value going from stale to live: the forecast arrived.
+
+    Only a held board treats this as urgent (``app._run_board``); the id it is
+    keyed by there carries the hold's seq, so it fires once per hold.
+    """
+    return (
+        isinstance(previous, tuple)
+        and isinstance(new, tuple)
+        and previous[:1] == ("stale",)
+        and new[:1] == ("weather",)
+    )
 
 
 # --- urgent events ------------------------------------------------------------

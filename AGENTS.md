@@ -278,6 +278,21 @@ capped to ten minutes from the frame's first sight, so a clock behind the hub's 
 stretch it; one already over reports `pending` failed. It also runs under an art pin.
 The hold is held in memory only: a restart inside the ten minutes forgets it.
 
+**Show now and weather.** The loop reads the art control before it decides on the
+forecast fetch, so a `show_board` seen for the first time counts as a hold for
+`_boards_need_weather` in the same cycle. A first show-now whose board has a
+weather block and whose weather value is still stale does not push until the
+forecast is present or 25 seconds (`HOLD_WEATHER_WAIT`) have passed since the
+frame first saw the command; then it pushes with what it has (the stale look is
+the honest fallback). The wait is a decision retried each 10 second cycle, never
+a sleep, and a clock that stepped back ends it. While waiting, `pending` reads
+`changing`. When the forecast arrives under a held board whose weather tile was
+drawn stale, that change bypasses the gap once per hold: it is the planner's
+`urgent` flag, raised by the event id `weather:<hold seq>` (kept in
+`board-drawn.json` `consumed` like the garage and printer events). Scheduled and
+pinned boards never raise it; the forecast fetch already leads them by 30
+minutes.
+
 **Pin.** A pin with `what: "board"` shows its board until `until` and bypasses the
 schedule. It still obeys the gap. A new pin (higher `seq`) redraws once in quiet
 hours; if the gap holds that redraw back, it stays forced until it is drawn.
@@ -296,7 +311,7 @@ value, and a slot redraws only when its value changes:
 
 | block | value changes when |
 |---|---|
-| calendar | the visible events change (start, title hash, calendar) for the slot's count (3 wide, 6 large), the all-day set (sorted by start, title hash, calendar), a calendar's colour or stale flag changes (one entry per id, the first in sorted order), an event moves onto the next local day or off it (the "Tmrw" flag, flips once at local midnight in the frame's zone), an event comes within 10 minutes of starting ("soon"), or starts ("now"): two flips per event |
+| calendar | no calendar is linked yet (`calendars == []`, shown as the marker `("calendar-empty",)`, which differs from every other value so the first calendar redraws the tile), the visible events change (start, title hash, calendar) for the slot's count (3 wide, 6 large), the all-day set (sorted by start, title hash, calendar), a calendar's colour or stale flag changes (one entry per id, the first in sorted order), an event moves onto the next local day or off it (the "Tmrw" flag, flips once at local midnight in the frame's zone), an event comes within 10 minutes of starting ("soon"), or starts ("now"): two flips per event |
 | garage | the state (open, closed, opening, closing), link, obstruction or lockout changes |
 | litter | the state word, the drawer or litter level in 10% steps, drawer full, or online changes |
 | printer | the state, percent (10% steps), minutes left (15 minute steps), online, the urgent flag, or the age bucket of a finished or failed print (15 minutes up to 2 hours, then hours, then days) changes; on a slot 250 px or more tall, also a hash of the job name (a rename redraws a large tile only; the urgent flag stays the last element) |
@@ -378,7 +393,7 @@ approved mockup ported to PIL at the same geometry.
 | temp | thermometer, whole degrees, target pill | mercury red heating, blue cooling, black holding; no target hides the pill |
 | garage | house front with the door, state word, one line | open is a yellow tile, an obstruction a red one; lockout and no link replace the line |
 | litter | cat head, state word, drawer bar, litter bar, online dot | drawer bar yellow from 90 percent or drawer full; litter bar yellow under 20; red dot and "Offline" when offline |
-| calendar (large, wide) | all-day strip, the events the slot lists (3 wide, 6 large), each with a padded 24 hour time ("13:30", "08:15"), "Tmrw" for a later local day (also on the wide slot), calendar color dot, ellipsized title | first row inverse; red "Now" chip for a running event, yellow "Soon" chip within 10 minutes; hollow dot for a stale calendar; "No events" |
+| calendar (large, wide) | all-day strip, the events the slot lists (3 wide, 6 large), each with a padded 24 hour time ("13:30", "08:15"), "Tmrw" for a later local day (also on the wide slot), calendar color dot, ellipsized title | first row inverse; red "Now" chip for a running event, yellow "Soon" chip within 10 minutes; hollow dot for a stale calendar; "No events"; with no calendar linked yet (the hub sends `as_of` null and `calendars: []`) the tile is live, not stale: normal "Today" header and the body "No calendars yet", on the wide slot too |
 | printer | progress ring, state word, time left or how long ago, layers glyph | printing blue, paused yellow, finished green check, failed a red tile, idle empty ring, offline ("Offline", "No link") |
 | claude | orange frame around a black plate, two gauges (5 hours, Week) with percent used and reset time | green under 70, yellow from 70, red from 90; "No data" per gauge; dials in large and wide, bars in small |
 

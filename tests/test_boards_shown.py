@@ -377,7 +377,9 @@ def test_a_stale_calendar_is_computed_at_the_last_good_time():
 def test_a_stale_calendar_keeps_a_running_event_marked_now():
     start = NOW - timedelta(hours=3)
     data = {
-        "calendars": [],
+        "calendars": [
+            {"id": "cal-1", "kind": "google", "color": "#336699", "stale": False}
+        ],
         "events": [
             {
                 "calendar": "cal-1",
