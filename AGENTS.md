@@ -232,9 +232,7 @@ A board is a layout of blocks the hub defines (`boards` in `frame-control.json`)
 and schedules per frame. Everything that decides what is shown, when, and how it
 reaches the panel lives in `boards/` (`spec.py`, `layouts.py`, `shown.py`,
 `redraw.py`), `rules.py` (the schedule and precedence), `sources/boarddata.py` and
-`screens/board.py`. The looks of the blocks come separately: only the time block
-has one so far, every other block type draws `placeholder_block` ("No look yet")
-through `BLOCK_RENDERERS`.
+`screens/board.py`. The looks of the blocks live in `screens/blocks/` (see "Block renderers").
 
 `boards/spec.py` is the hub's table (layouts, which block fits which size, limits).
 `tests/fixtures/boardspec-table.json` is a byte copy of the hub's
@@ -298,10 +296,10 @@ value, and a slot redraws only when its value changes:
 
 | block | value changes when |
 |---|---|
-| calendar | the visible events change (start, title hash, calendar) for the slot's count (3 wide, 6 or 5 large), the all-day set, a calendar's colour or stale flag changes, an event comes within 10 minutes of starting ("soon"), or starts ("now"): two flips per event |
+| calendar | the visible events change (start, title hash, calendar) for the slot's count (3 wide, 6 large), the all-day set (sorted by start, title hash, calendar), a calendar's colour or stale flag changes (one entry per id, the first in sorted order), an event moves onto the next local day or off it (the "Tmrw" flag, flips once at local midnight in the frame's zone), an event comes within 10 minutes of starting ("soon"), or starts ("now"): two flips per event |
 | garage | the state (open, closed, opening, closing), link, obstruction or lockout changes |
 | litter | the state word, the drawer or litter level in 10% steps, drawer full, or online changes |
-| printer | the state, percent (10% steps), minutes left (15 minute steps), online, the urgent flag, or the age bucket of a finished or failed print (15 minutes up to 2 hours, then hours, then days) changes |
+| printer | the state, percent (10% steps), minutes left (15 minute steps), online, the urgent flag, or the age bucket of a finished or failed print (15 minutes up to 2 hours, then hours, then days) changes; on a slot 250 px or more tall, also a hash of the job name (a rename redraws a large tile only; the urgent flag stays the last element) |
 | claude | a gauge (`five_hour`, `weekly`) moves a 5% step or its reset time changes by a minute |
 | temp (indoor) | the whole degree, the target or the mode changes |
 | weather | the forecast's current temperature, description, high or low changes |
@@ -350,6 +348,79 @@ like any push. Weather for a weather block is fetched as the morning screen does
 (the shared city from `frame-control.json`) only while a board
 that is up or about to be has a weather block: the board of a schedule window active
 now or opening within 30 minutes, the pinned board, or the held board.
+
+### Block renderers
+
+One module per block type in `screens/blocks/`, each with `look(view, slot,
+context)` (body color, header band tint, plate, band text) and `render(draw, tile,
+view, context)`, registered in `BLOCK_LOOKS` and `BLOCK_RENDERERS`. `draw_tile`
+draws the tile, then the renderer fills it. `kit.py` holds `Pen` (draw plus
+bundled Inter), fitting, ellipsis, pills and the drawn glyphs. The look is the
+approved mockup ported to PIL at the same geometry.
+
+| block | what shows | states |
+|---|---|---|
+| time | the render time floored to 15 minutes, weekday pill, date | none (the frame's clock) |
+| weather | icon from the description, temperature, condition, High and Low | sky tint body (clear, cloud, rain); no night look (no daylight flag in the value) |
+| temp | thermometer, whole degrees, target pill | mercury red heating, blue cooling, black holding; no target hides the pill |
+| garage | house front with the door, state word, one line | open is a yellow tile, an obstruction a red one; lockout and no link replace the line |
+| litter | cat head, state word, drawer bar, litter bar, online dot | drawer bar yellow from 90 percent or drawer full; litter bar yellow under 20; red dot and "Offline" when offline |
+| calendar (large, wide) | all-day strip, the events the slot lists (3 wide, 6 large), each with a padded 24 hour time ("13:30", "08:15"), "Tmrw" for a later local day (also on the wide slot), calendar color dot, ellipsized title | first row inverse; red "Now" chip for a running event, yellow "Soon" chip within 10 minutes; hollow dot for a stale calendar; "No events" |
+| printer | progress ring, state word, time left or how long ago, layers glyph | printing blue, paused yellow, finished green check, failed a red tile, idle empty ring, offline ("Offline", "No link") |
+| claude | orange frame around a black plate, two gauges (5 hours, Week) with percent used and reset time | green under 70, yellow from 70, red from 90; "No data" per gauge; dials in large and wide, bars in small |
+
+A renderer reads only its shown value (`boards/shown.py`) and the stale flag, so
+two documents with equal shown values draw identical pixels (a test per block).
+The one exception is what a value cannot carry: calendar titles (the visible
+events come from `shown.calendar_items`, the same function the reducer keys, so
+the order and the cut agree). Calendar colors and stale flags are in the value, and
+so is a hash of the printer job name on a large slot. Consequences of the rule: no "closed for 3 h"
+on the garage, no last visit on the litter box, no feels-like on the weather, no
+day bar on the calendar, because none is in the shown value and the clock alone
+must not change pixels. The calendar shows the name of no calendar (the hub sends
+an id and a color only).
+
+**Dither and the one palette.** Every tint is drawn as an ordered Bayer 8x8
+dither of the six inks (`screens/blocks/tints.py`). `TARGETS` is the only table
+of non-ink colors (sky, header bands, Claude orange `#d97757`, bar tracks, the
+sample calendar colors); a test fails if a hex color appears anywhere else under
+`screens/`. A renderer draws a tint as its exact target RGB (`T("sky_clear")`) and
+`render_board` calls `apply_tints` just before the six-color snap, replacing those
+pixels by the pattern. The pattern phase is the absolute screen pixel, so equal
+colors match across tiles and a partial redraw leaves no seam. The ink mix of
+each target (up to three inks, a split of 64 cells chosen by OKLab error in
+linear light over the panel's muted inks) is a precomputed table, pinned to the
+search by `tests/test_tints.py` (`FULL_TINT_CHECK=1` checks every row).
+A calendar's own color arrives at run time, so `Tints` (one per render) runs the
+coarse search (`RUNTIME_STEP = 4` of the 64 cells, deterministic, about 7 ms a color on a laptop, a bounded `lru_cache` of 64) for it and its 72 percent light variant. Text,
+rules, outlines and state colors (lit gauge segments, mercury, red failed and
+yellow open tiles) stay solid inks. A tile never draws a color outside the six.
+
+**Stale look.** A stale block (or one whose shown value does not belong to it, or
+whose renderer raised) keeps the tile under a flat yellow band "Title: stale" with
+"No data" and "since HH:MM" (24 hour) (the minute of the last good data in the frame's zone,
+from the stale shown value only). It is never blank and never raises on null,
+wrong-typed, NaN, huge or missing data (seeded hostile-data tests, 10,000 events).
+
+**Never drawn or logged.** Event titles and the printer job name are never
+logged (a renderer failure logs the block type only). The job name is drawn on a
+large slot only (height 250 px or more), never on a wide or small slot; only its
+hash is in the shown value, and only for a large slot, so a rename redraws a large
+tile and nothing else.
+
+**Deferred mockup items.** Tracked follow-up, not built: each needs one bucketed
+field in its reducer so the equal-value, equal-pixel rule holds. Garage "for 3 h"
+(the door `since` through `age_bucket`, as the printer does), litter "last visit"
+(the same bucket), weather feels-like (a whole degree) and the night look (a
+day or night flag that flips twice a day), and the calendar day bar (it needs event
+ends and a now line, so the clock would drive it). Calendar name chips wait for the
+hub to send names (it sends an id and a color only). Each is a reducer change, so
+each costs one full redraw after an upgrade.
+
+Calendar times and the "Tmrw" day flag use the frame's zone: set `[location] timezone` for DST-exact calendar times (without it the zone is the current UTC offset, which can be an hour off on the day the clocks change).
+
+Samples: `uv run python scripts/render_board_samples.py OUT_DIR` renders the
+boards from invented data (`tests/blocksamples.py`).
 
 ## External hosts (allowlist)
 

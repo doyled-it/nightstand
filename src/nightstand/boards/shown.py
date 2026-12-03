@@ -33,6 +33,7 @@ import hashlib
 import math
 from collections.abc import Hashable
 from datetime import UTC, datetime, timedelta, tzinfo
+from typing import NamedTuple
 
 from nightstand.sources.boarddata import BlockDoc, flag, num, text
 from nightstand.sources.weather import Forecast
@@ -53,11 +54,11 @@ MARKER_SLOT = -1
 
 
 def calendar_event_count(rect_size: tuple[int, int]) -> int:
-    """How many events the slot lists: 3 in a wide slot, 6 or 5 in a large one."""
+    """How many events the slot lists: 3 in a wide slot, 6 in any large one."""
     width, height = rect_size
     if width >= 700 and height < 250:
         return 3
-    return 6 if width >= 700 else 5
+    return 6
 
 
 def floor_time(now: datetime, tz: tzinfo | None = None) -> datetime:
@@ -109,6 +110,8 @@ def _shown_value(block, options, doc, now, tz, rect_size, forecast, forecast_at)
     reducer = _REDUCERS.get(block)
     if reducer is None:
         return ("unknown", block)
+    if block == "calendar":
+        return _calendar(doc.data, options, now, rect_size, tz)
     return reducer(doc.data, options, now, rect_size)
 
 
@@ -149,29 +152,85 @@ def _weather(
 # --- calendar -----------------------------------------------------------------
 
 
-def _calendar(data: dict, options: dict, now: datetime, rect_size) -> ShownValue:
+class Event(NamedTuple):
+    """One calendar event, as the tile lists it. ``title`` is private."""
+
+    start: datetime
+    end: datetime
+    title: str
+    calendar: str
+    all_day: bool
+
+
+class CalendarItems(NamedTuple):
+    """What a calendar tile draws: the timed events it lists, and the all-day set."""
+
+    visible: tuple[Event, ...]
+    all_day: tuple[Event, ...]
+
+
+def calendar_items(
+    data: dict, options: dict, now: datetime, rect_size: tuple[int, int]
+) -> CalendarItems:
+    """The events the calendar block lists, shared by the reducer and the renderer.
+
+    Events that have ended or whose calendar the board does not name are left
+    out; the timed ones are sorted by start then title hash and cut to what the
+    slot lists. Sharing this keeps the drawn tile and its shown value in step.
+    """
     wanted = options.get("calendars")
     wanted = (
         {c for c in wanted if isinstance(c, str)} if isinstance(wanted, list) else None
     )
-    timed, all_day = [], []
+    timed: list[Event] = []
+    all_day: list[Event] = []
     raw_events = data.get("events")
     for raw in raw_events if isinstance(raw_events, list) else []:
-        parsed = _event(raw)
-        if parsed is None:
+        event = _event(raw)
+        if event is None:
             continue
-        start, end, title, calendar, is_all_day = parsed
-        if end <= now or (wanted is not None and calendar not in wanted):
+        if event.end <= now or (wanted is not None and event.calendar not in wanted):
             continue
-        key = (_minute(start), _hash(title), calendar)
-        (all_day if is_all_day else timed).append((start, key))
-    timed.sort(key=lambda item: (item[0], item[1][1]))
-    visible = timed[: calendar_event_count(rect_size)]
-    marked = tuple(key + (_marker(start, now),) for start, key in visible)
+        (all_day if event.all_day else timed).append(event)
+    timed.sort(key=lambda e: (e.start, _hash(e.title)))
+    all_day.sort(key=lambda e: (e.start, _hash(e.title), e.calendar))
+    return CalendarItems(
+        tuple(timed[: calendar_event_count(rect_size)]), tuple(all_day)
+    )
+
+
+def is_later_day(start: datetime, now: datetime, tz: tzinfo | None) -> bool:
+    """Whether ``start`` falls on a later local day than ``now`` in the frame's zone.
+
+    It flips once at local midnight, and tells "8:15 tomorrow" from "8:15 tonight".
+    """
+    if tz is not None:
+        start, now = start.astimezone(tz), now.astimezone(tz)
+    else:
+        start = start.astimezone(now.tzinfo) if now.tzinfo else start
+    return start.date() > now.date()
+
+
+def event_id(event: Event) -> tuple:
+    """The part of an event's key that does not depend on the clock."""
+    return (_minute(event.start), _hash(event.title), event.calendar)
+
+
+def _event_key(event: Event, now: datetime, tz: tzinfo | None) -> tuple:
+    return event_id(event) + (is_later_day(event.start, now, tz),)
+
+
+def _calendar(
+    data: dict, options: dict, now: datetime, rect_size, tz: tzinfo | None = None
+) -> ShownValue:
+    items = calendar_items(data, options, now, rect_size)
+    marked = tuple(
+        _event_key(e, now, tz) + (_marker(e.start, now),) for e in items.visible
+    )
     return (
         "calendar",
         marked,
-        tuple(sorted(key for _, key in all_day)),
+        tuple(sorted(_event_key(e, now, tz) for e in items.all_day)),
         _calendars(data),
     )
 
@@ -192,10 +251,15 @@ def _calendars(data: dict) -> tuple:
                 stale if isinstance(stale, bool) else None,
             )
         )
-    return tuple(sorted(out))
+    # Ordered by id, so a duplicated id keeps its first entry in sorted order.
+    order = sorted(out, key=lambda entry: (entry[0], repr(entry[1:])))
+    first: dict[str, tuple] = {}
+    for entry in order:
+        first.setdefault(entry[0], entry)
+    return tuple(first.values())
 
 
-def _event(raw: object):
+def _event(raw: object) -> Event | None:
     if not isinstance(raw, dict):
         return None
     start, end = _stamp(raw.get("start")), _stamp(raw.get("end"))
@@ -204,7 +268,7 @@ def _event(raw: object):
         return None
     if not isinstance(title, str) or not isinstance(calendar, str):
         return None
-    return start, end, title, calendar, raw.get("all_day") is True
+    return Event(start, end, title, calendar, raw.get("all_day") is True)
 
 
 def _marker(start: datetime, now: datetime) -> str | None:
@@ -271,6 +335,19 @@ def age_bucket(then: datetime | None, now: datetime) -> str | None:
     return f"d{minutes // 1440}"
 
 
+def _job_hash(data: dict, rect_size) -> str | None:
+    """A digest of the job name for a large slot (which draws it), else None.
+
+    The name is personal data: only its hash is kept, so a rename redraws a large
+    tile and a small slot never changes.
+    """
+    if rect_size[1] < 250:
+        return None
+    name = data.get("name")
+    name = name.strip()[:60] if isinstance(name, str) else ""
+    return _hash(name) if name else None
+
+
 def _printer(data: dict, options, now, rect_size) -> ShownValue:
     state = text(data, "state")
     ended = None
@@ -283,6 +360,7 @@ def _printer(data: dict, options, now, rect_size) -> ShownValue:
         _step(num(data, "minutes_left"), 15),
         age_bucket(ended, now),
         flag(data, "online"),
+        _job_hash(data, rect_size),
         data.get("urgent") == "print_failed",
     )
 

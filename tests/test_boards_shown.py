@@ -105,8 +105,8 @@ def test_calendar_a_large_slot_shows_more():
     wide = cal_value(big, rect=(776, 150))
     large = cal_value(big, rect=(352, 456))
     assert wide != large
-    assert cal_value(big[:5] + [ev(23, 0, "x")], rect=(352, 456)) == cal_value(
-        big[:5], rect=(352, 456)
+    assert cal_value(big[:6] + [ev(23, 0, "x")], rect=(352, 456)) == cal_value(
+        big[:6], rect=(352, 456)
     )
 
 

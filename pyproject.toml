@@ -37,6 +37,7 @@ packages = ["src/nightstand"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+pythonpath = ["tests"]
 
 [tool.ruff]
 src = ["src", "tests"]
