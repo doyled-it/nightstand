@@ -5,7 +5,8 @@ markers and each calendar's stale flag, and the document for what the value only
 hashes (titles) or does not carry (the calendar colors). The events are the ones
 ``shown.calendar_items`` lists, so the tile and its shown value agree.
 
-Times are 24 hour and padded ("13:30", "08:15"), and an event on a later local
+Times are 12 hour with AM or PM ("1:30 PM", "8:15 AM"), the suffix small beside
+the digits (``Pen.clock``), and an event on a later local
 day carries "Tmrw" (on the wide slot after the dot, clear of the chip).
 A running event carries a red "Now" chip, one starting within 10 minutes a yellow
 "Soon" chip. The first row is drawn inverse (black). A calendar's color is
@@ -31,8 +32,12 @@ from nightstand.boards.shown import (
 from nightstand.screens.blocks.common import field
 from nightstand.screens.blocks.kit import K, Look, Pen, R, W, Y, cap
 from nightstand.screens.blocks.tints import T
+from nightstand.text import clock12_parts
 
 _ALL_DAY_META = 26
+#: Where the dot and the title start in a large-slot row, clear of "12:30 PM".
+DOT_X = 122
+TITLE_X = 140
 
 
 def _data(view) -> dict:
@@ -123,9 +128,10 @@ def _markers(view, events: tuple[Event, ...], context) -> list[str | None]:
     return out
 
 
-def _clock(event: Event, context) -> str:
+def _clock(event: Event, context) -> tuple[str, str]:
+    """``("1:30", "PM")`` for the event start in the frame's zone."""
     start = event.start.astimezone(context.tz) if context.tz else event.start
-    return f"{start.hour:02d}:{start.minute:02d}"
+    return clock12_parts(start)
 
 
 def _days(view, events: tuple[Event, ...], context) -> list[bool]:
@@ -209,11 +215,9 @@ def render(draw, tile, view, context) -> None:
             col = W if inverse else K
             if inverse:
                 p.d.rounded_rectangle([x0, iy, x0 + cw - 1, iy + ih - 1], 8, fill=K)
-            tf = p.font("black", 30)
             top = iy + (ih - (cap(30) + 9 + cap(24))) / 2
             stamp = _clock(event, context)
-            p.top(x0 + 10, top, stamp, tf, col)
-            dx = x0 + 10 + p.tw(stamp, tf) + 18
+            dx = p.clock(x0 + 10, top, stamp, "black", 30, col) + 18
             dot(dx, top + cap(30) / 2, 8, event.calendar, inverse)
             if days[i]:  # clear of the Now and Soon chip at the right
                 p.mid(dx + 14, top + cap(30) / 2, "Tmrw", p.font("bold", 15), col)
@@ -241,13 +245,13 @@ def render(draw, tile, view, context) -> None:
         stamp = _clock(event, context)
         if days[i]:  # a small "Tmrw" over the time
             p.top(x0 + 10, mid - 17, "Tmrw", p.font("bold", 14), col)
-            p.top(x0 + 10, mid - 3, stamp, p.font("black", 25), col)
+            p.clock(x0 + 10, mid - 3, stamp, "black", 25, col)
         else:
-            p.mid(x0 + 10, mid, stamp, p.font("black", 25), col)
-        dot(x0 + 104, mid, 8, event.calendar, inverse)
+            p.clock(x0 + 10, mid, stamp, "black", 25, col, mid=True)
+        dot(x0 + DOT_X, mid, 8, event.calendar, inverse)
         right = x0 + cw - 10
         if markers[i]:
             right -= chip(right, mid - 13, markers[i], "r") + 6
-        avail = right - (x0 + 122)
+        avail = right - (x0 + TITLE_X)
         nf = p.fit(event.title, "bold", avail, 30, 26, 14)
-        p.mid(x0 + 122, mid, p.clip(event.title, nf, avail), nf, col)
+        p.mid(x0 + TITLE_X, mid, p.clip(event.title, nf, avail), nf, col)

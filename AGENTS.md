@@ -388,12 +388,12 @@ approved mockup ported to PIL at the same geometry.
 
 | block | what shows | states |
 |---|---|---|
-| time | the render time floored to 15 minutes, weekday pill, date | none (the frame's clock) |
+| time | the render time floored to 15 minutes ("6:45" with a small "PM"), weekday pill, date | none (the frame's clock) |
 | weather | icon from the description, temperature, condition, High and Low | sky tint body (clear, cloud, rain); no night look (no daylight flag in the value) |
 | temp | thermometer, whole degrees, target pill | mercury red heating, blue cooling, black holding; no target hides the pill |
 | garage | house front with the door, state word, one line | open is a yellow tile, an obstruction a red one; lockout and no link replace the line |
 | litter | cat head, state word, drawer bar, litter bar, online dot | drawer bar yellow from 90 percent or drawer full; litter bar yellow under 20; red dot and "Offline" when offline |
-| calendar (large, wide) | all-day strip, the events the slot lists (3 wide, 6 large), each with a padded 24 hour time ("13:30", "08:15"), "Tmrw" for a later local day (also on the wide slot), calendar color dot, ellipsized title | first row inverse; red "Now" chip for a running event, yellow "Soon" chip within 10 minutes; hollow dot for a stale calendar; "No events"; with no calendar linked yet (the hub sends `as_of` null and `calendars: []`) the tile is live, not stale: normal "Today" header and the body "No calendars yet", on the wide slot too |
+| calendar (large, wide) | all-day strip, the events the slot lists (3 wide, 6 large), each with a 12 hour time and a small AM or PM ("1:30 PM", "8:15 AM"), "Tmrw" for a later local day (also on the wide slot), calendar color dot, ellipsized title | first row inverse; red "Now" chip for a running event, yellow "Soon" chip within 10 minutes; hollow dot for a stale calendar; "No events"; with no calendar linked yet (the hub sends `as_of` null and `calendars: []`) the tile is live, not stale: normal "Today" header and the body "No calendars yet", on the wide slot too |
 | printer | progress ring, state word, time left or how long ago, layers glyph | printing blue, paused yellow, finished green check, failed a red tile, idle empty ring, offline ("Offline", "No link") |
 | claude | orange frame around a black plate, two gauges (5 hours, Week) with percent used and reset time | green under 70, yellow from 70, red from 90; "No data" per gauge; dials in large and wide, bars in small |
 
@@ -407,6 +407,22 @@ on the garage, no last visit on the litter box, no feels-like on the weather, no
 day bar on the calendar, because none is in the shown value and the clock alone
 must not change pixels. The calendar shows the name of no calendar (the hub sends
 an id and a color only).
+
+**Clock format.** Every time on a board is 12 hour with AM or PM, in the frame's
+zone, from `text.clock12_parts` (`("6:45", "PM")`) and `text.clock12` (`6:45 PM`):
+no padded hour, 12 AM at midnight, 12 PM at noon, no locale and never `%p`. Plain
+text uses `clock12` (the stale strip, the stale body "since 9:12 AM", and the Claude
+reset lines "resets 6:45 PM", "Mon 8:00 AM"). Where the digits carry the tile, `Pen.clock`
+draws the digits at full size and AM or PM beside them at 60 percent, its top level
+with the digits (superscript style): the time block, the calendar rows on every
+slot (large rows move the dot and title right to clear "12:30 PM"), and the wide band
+(with the `Tmrw` stack). The time block's digits shrink to fit digits plus suffix.
+A time is never truncated with an ellipsis: strips fall back as above, the stale body
+drops "since" before shrinking below 11 px, and a Claude reset drops "resets", then
+the weekday. The all-day strip and band meta carry a title, not a time. The shown
+values are unchanged (the time block keeps the 15 minute floor; calendar and stale
+values carry the instant), so the format never triggers a redraw. `text.clock_time`
+(no suffix) remains for the now-playing "ends 9:46" line only, which is not a board.
 
 **Dither and the one palette.** Every tint is drawn as an ordered Bayer 8x8
 dither of the six inks (`screens/blocks/tints.py`). `TARGETS` is the only table
@@ -426,10 +442,10 @@ yellow open tiles) stay solid inks. A tile never draws a color outside the six.
 
 **Stale look.** A stale block with a kept value draws its normal body from the wrapped
 value (the same look and renderer as a live tile, so the body equals the live tile
-pixel for pixel) under a flat yellow strip "Title: no data since HH:MM" (padded 24 hour,
+pixel for pixel) under a flat yellow strip "Title: no data since 9:12 AM" (12 hour with AM or PM,
 the minute of the last good data in the frame's zone, from the stale shown value only).
 The strip never leaves the tile: when the label does not fit at the 12 px floor it
-falls back to "Title: no data HH:MM", then "Title: stale", then the title alone.
+falls back to "Title: no data 9:12 AM", then "Title: stale", then the title alone.
 A block with no data (null `data`, a shown value that does not belong to it, a
 malformed wrapped value, or a renderer that raised) keeps the tile under the strip
 "Title: stale" with "No data" in the body. It is never blank and never raises on null,

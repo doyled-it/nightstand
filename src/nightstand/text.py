@@ -48,6 +48,21 @@ def clock_time(when: datetime) -> str:
     return f"{hour12}:{when.minute:02d}"
 
 
+def clock12_parts(when: datetime) -> tuple[str, str]:
+    """``("6:45", "PM")`` from a datetime, in the datetime's own zone.
+
+    No locale and no ``%p``: midnight is 12 AM, noon 12 PM, the hour is never
+    padded and the minutes always are.
+    """
+    return f"{when.hour % 12 or 12}:{when.minute:02d}", "AM" if when.hour < 12 else "PM"
+
+
+def clock12(when: datetime) -> str:
+    """``6:45 PM``: the 12-hour wall-clock with AM or PM, used on every board."""
+    digits, suffix = clock12_parts(when)
+    return f"{digits} {suffix}"
+
+
 def wrap(
     draw: ImageDraw.ImageDraw,
     s: str,

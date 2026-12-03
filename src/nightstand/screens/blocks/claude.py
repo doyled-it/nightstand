@@ -13,7 +13,7 @@ from datetime import UTC, datetime
 from nightstand.screens.blocks.common import field, whole, wide
 from nightstand.screens.blocks.kit import Look, Pen, W, cap, ramp, seg_bar, seg_dial
 from nightstand.screens.blocks.tints import T
-from nightstand.text import clock_time
+from nightstand.text import clock12
 
 LABELS = ("5 hours", "Week")
 _DAYS = ("Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun")
@@ -27,7 +27,7 @@ def _reset(stamp, weekly: bool, tz) -> str | None:
     try:
         when = datetime.strptime(stamp, "%Y-%m-%dT%H:%MZ").replace(tzinfo=UTC)
         when = when.astimezone(tz) if tz is not None else when
-        text = clock_time(when)
+        text = clock12(when)
         return f"{_DAYS[when.weekday()]} {text}" if weekly else text
     except (TypeError, ValueError, OverflowError):
         return None
@@ -62,7 +62,11 @@ def render(draw, tile, view, context) -> None:
         """The reset line, long form first, for ``Pen.pick`` to fit."""
         if pct is None:
             return ("No data",)
-        return (f"resets {reset}", reset) if reset else ("",)
+        if not reset:
+            return ("",)
+        # Never cut a time: drop "resets", then the weekday, before any clip.
+        options = [f"resets {reset}", reset, " ".join(reset.split()[-2:])]
+        return tuple(dict.fromkeys(options))
 
     def sub_text(pct, reset) -> str:
         return subs(pct, reset)[0]
@@ -81,13 +85,10 @@ def render(draw, tile, view, context) -> None:
             tx = x0 + 2 * r + 30
             lf = p.font("black", 30 if ih > 150 else 26)
             p.top(tx, iy + ih * 0.28, lab, lf, W)
-            p.top(
-                tx,
-                iy + ih * 0.28 + cap(lf.size) + 10,
-                sub_text(pct, reset),
-                p.font("bold", 22 if ih > 150 else 20),
-                W,
+            text, rf = p.pick(
+                subs(pct, reset), "bold", half - 2 * r - 42, 22 if ih > 150 else 20, 14
             )
+            p.top(tx, iy + ih * 0.28 + cap(lf.size) + 10, text, rf, W)
         return
     if not hz and ih >= 300:
         sec = ih / 2

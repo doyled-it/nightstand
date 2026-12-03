@@ -41,6 +41,14 @@ class Look:
     meta: str | None = None
 
 
+#: The AM or PM beside a time's digits is this fraction of the digit size.
+SUFFIX_RATIO = 0.6
+
+
+def suffix_gap(size: float) -> float:
+    return max(3.0, size * 0.1)
+
+
 def cap(size: float) -> int:
     """Pixel height of Inter's capitals and digits at ``size``."""
     return int(round(size * 0.73))
@@ -115,6 +123,32 @@ class Pen:
     def top(self, x, y, text, font, fill, a="l") -> None:
         """Draw ``text`` with the top of its digits and capitals at ``y``."""
         self.d.text((x, y + cap(font.size)), text, font=font, fill=fill, anchor=a + "s")
+
+    def clock_width(self, parts: tuple[str, str], weight: Weight, size: float) -> float:
+        """Width of ``Pen.clock`` for ``parts`` at digit size ``size``."""
+        digits, suffix = parts
+        sfont = self.font(weight, size * SUFFIX_RATIO)
+        return (
+            self.tw(digits, self.font(weight, size))
+            + suffix_gap(size)
+            + self.tw(suffix, sfont)
+        )
+
+    def clock(
+        self, x, y, parts, weight: Weight, size: float, fill, *, mid=False
+    ) -> float:
+        """Draw ``("6:45", "PM")``: digits at ``size``, AM or PM beside them at 60
+        percent, its top level with the digits' top (superscript style), so the
+        digits keep their size. ``y`` is the digits' top, or their middle with
+        ``mid``. Returns the right edge."""
+        digits, suffix = parts
+        font = self.font(weight, size)
+        sfont = self.font(weight, size * SUFFIX_RATIO)
+        top = y - cap(font.size) / 2 if mid else y
+        self.top(x, top, digits, font, fill)
+        sx = x + self.tw(digits, font) + suffix_gap(size)
+        self.top(sx, top, suffix, sfont, fill)
+        return sx + self.tw(suffix, sfont)
 
     def mid(self, x, y, text, font, fill, a="l") -> None:
         """Draw ``text`` with its capitals centred on ``y``."""

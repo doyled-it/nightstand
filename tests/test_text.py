@@ -51,3 +51,42 @@ def test_clock_time_zero_pads_minutes_only():
 def test_clock_time_shows_twelve_at_noon_and_midnight():
     assert clock_time(datetime(2026, 11, 8, 12, 0)) == "12:00"
     assert clock_time(datetime(2026, 11, 8, 0, 30)) == "12:30"
+
+
+def test_clock12_table():
+    from datetime import datetime
+
+    from nightstand.text import clock12, clock12_parts
+
+    cases = {
+        (0, 0): "12:00 AM",
+        (0, 5): "12:05 AM",
+        (1, 0): "1:00 AM",
+        (9, 12): "9:12 AM",
+        (11, 59): "11:59 AM",
+        (12, 0): "12:00 PM",
+        (12, 30): "12:30 PM",
+        (13, 0): "1:00 PM",
+        (18, 45): "6:45 PM",
+        (23, 59): "11:59 PM",
+    }
+    for (h, m), want in cases.items():
+        when = datetime(2026, 12, 2, h, m)
+        assert clock12(when) == want
+        digits, suffix = clock12_parts(when)
+        assert f"{digits} {suffix}" == want
+
+
+def test_clock12_follows_the_zone_on_dst_days():
+    from datetime import UTC, datetime
+    from zoneinfo import ZoneInfo
+
+    from nightstand.text import clock12
+
+    la = ZoneInfo("America/Los_Angeles")
+    # Spring forward 2026-03-08: 09:30 UTC is 1:30 AM PST, 10:30 UTC is 3:30 AM PDT.
+    assert clock12(datetime(2026, 3, 8, 9, 30, tzinfo=UTC).astimezone(la)) == "1:30 AM"
+    assert clock12(datetime(2026, 3, 8, 10, 30, tzinfo=UTC).astimezone(la)) == "3:30 AM"
+    # Fall back 2026-11-01: both 1:30 hours read 1:30 AM.
+    assert clock12(datetime(2026, 11, 1, 8, 30, tzinfo=UTC).astimezone(la)) == "1:30 AM"
+    assert clock12(datetime(2026, 11, 1, 9, 30, tzinfo=UTC).astimezone(la)) == "1:30 AM"

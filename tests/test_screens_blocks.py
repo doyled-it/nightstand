@@ -154,10 +154,10 @@ def test_a_stale_block_keeps_its_value_under_the_yellow_strip(
     slot = SLOT_CASES[size]
     old = NOW - timedelta(hours=3)
     img = tile(block, size, as_of=old)
-    # the strip carries the title and the padded 24 hour time of the last data
+    # the strip carries the title and the 12 hour time with AM or PM of the last data
     from nightstand.screens.board import _strip_labels
 
-    labels = _strip_labels(_title(block), "06:43")
+    labels = _strip_labels(_title(block), "6:43 AM")
     assert any(t in drawn for t in labels)
     if slot.w >= 300:
         assert labels[0] in drawn
@@ -281,8 +281,8 @@ def test_the_strip_falls_back_in_order(monkeypatch):
         if t.startswith("Claude")
     ]
     # the full label (198 px) cannot fit 161 px; the next shorter one is chosen
-    assert texts[0] != "Claude Code: no data since 06:43"
-    assert texts[0] in ("Claude Code: no data 06:43", "Claude Code: stale")
+    assert texts[0] != "Claude Code: no data since 6:43 AM"
+    assert texts[0] in ("Claude Code: no data 6:43 AM", "Claude Code: stale")
 
 
 @pytest.mark.parametrize("layout", ["dense", "six", "two-wide-four"])
@@ -322,7 +322,7 @@ def test_a_stale_offline_printer_shows_its_last_state_under_the_strip(monkeypatc
     render_slot(slot, "printer", {}, v, NOW, tz=LA)
     assert "Printing" in drawn and "34%" in drawn or "30%" in drawn
     assert "Offline" not in drawn and "No link" not in drawn
-    assert "3D printer: no data since 06:43" in drawn
+    assert "3D printer: no data since 6:43 AM" in drawn
 
 
 def test_a_stale_tile_does_not_change_as_the_clock_runs():
@@ -554,7 +554,7 @@ def test_the_printer_words(monkeypatch):
 def test_the_claude_percent_and_reset_times_use_the_frames_zone(monkeypatch):
     drawn = spy(monkeypatch)
     tile("claude", "large-456")
-    assert {"60%", "35%", "resets 12:10", "5 hours", "Week"} <= set(drawn)
+    assert {"60%", "35%", "12:10 PM", "5 hours", "Week"} <= set(drawn)
     drawn = spy(monkeypatch)
     tile("claude", "large-456", data={"limits": []})
     assert drawn.count("No data") == 2 and "--" in drawn
