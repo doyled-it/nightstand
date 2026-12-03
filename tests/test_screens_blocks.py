@@ -137,22 +137,238 @@ def test_every_block_renders_only_the_six_colors(block, size):
     assert colors(tile(block, size)) <= SIX
 
 
+def _null_view(block):
+    return BlockView(block, {}, None, ("stale", None), True)
+
+
+def _strip_bottom(slot) -> int:
+    """First row below the header strip and the rule under it."""
+    return (28 if slot.h >= 140 else 24) + 4
+
+
 @pytest.mark.parametrize(("block", "size"), CASES)
-def test_a_stale_block_draws_the_yellow_strip_and_no_data(
+def test_a_stale_block_keeps_its_value_under_the_yellow_strip(
     block, size, monkeypatch, assert_golden
 ):
     drawn = spy(monkeypatch)
     slot = SLOT_CASES[size]
     old = NOW - timedelta(hours=3)
     img = tile(block, size, as_of=old)
-    assert "No data" in drawn
-    assert "since 06:43" in drawn  # 09:43 minus three hours, in the frame's zone
-    assert f"{_title(block)}: stale" in drawn
+    # the strip carries the title and the padded 24 hour time of the last data
+    from nightstand.screens.board import _strip_labels
+
+    labels = _strip_labels(_title(block), "06:43")
+    assert any(t in drawn for t in labels)
+    if slot.w >= 300:
+        assert labels[0] in drawn
+    assert "No data" not in drawn
     band = img.crop((slot.w - 40, 3, slot.w - 20, 5))  # above the label
     assert colors(band) == {PURE["yellow"]}
     assert colors(img) <= SIX
+    # one source of truth: the body is the live tile's body, pixel for pixel
+    # the live tile at the time of the last data: the kept value is a snapshot
+    live = render_slot(slot, block, {}, view(block, slot, now=old), old, tz=LA).crop(
+        slot.box
+    )
+    below = (0, _strip_bottom(slot), slot.w, slot.h)
+    assert ImageChops.difference(
+        img.crop(below).convert("RGB"), live.crop(below).convert("RGB")
+    ).getbbox() is None
+    # and it is not the null-data look
+    nothing = render_slot(slot, block, {}, _null_view(block), NOW, tz=LA).crop(slot.box)
+    assert ImageChops.difference(img.convert("RGB"), nothing.convert("RGB")).getbbox()
     if size in ("large-456", "small-200x144"):
         check_golden(assert_golden, img, f"block_{block}_{size}_stale.png")
+
+
+@pytest.mark.parametrize("block", BLOCK_NAMES)
+def test_a_stale_block_with_null_data_still_says_no_data(block, monkeypatch):
+    drawn = spy(monkeypatch)
+    slot = SLOT_CASES[sizes_for(block)[0]]
+    img = render_slot(slot, block, {}, _null_view(block), NOW, tz=LA).crop(slot.box)
+    assert "No data" in drawn and f"{_title(block)}: stale" in drawn
+    assert colors(img.crop((slot.w - 40, 3, slot.w - 20, 5))) == {PURE["yellow"]}
+
+
+@pytest.mark.parametrize("block", BLOCK_NAMES)
+def test_equal_stale_values_draw_equal_pixels(block):
+    size = sizes_for(block)[0]
+    slot = SLOT_CASES[size]
+    old = NOW - timedelta(hours=3)
+    a = tile(block, size, as_of=old)
+    # same minute of last data: pixels equal
+    b = tile(block, size, as_of=old + timedelta(seconds=5))
+    assert ImageChops.difference(a.convert("RGB"), b.convert("RGB")).getbbox() is None
+    # a different minute changes the strip only
+    c = tile(block, size, as_of=old - timedelta(minutes=7))
+    diff = ImageChops.difference(a.convert("RGB"), c.convert("RGB")).getbbox()
+    assert diff is not None and diff[3] <= _strip_bottom(slot)
+
+
+def test_a_changed_wrapped_value_changes_the_stale_tile_only_in_the_body():
+    slot = SLOT_CASES[sizes_for("garage")[0]]
+    old = NOW - timedelta(hours=3)
+    closed = tile("garage", sizes_for("garage")[0], as_of=old)
+    opened = tile(
+        "garage",
+        sizes_for("garage")[0],
+        as_of=old,
+        data=doc_for("garage", NOW, state="open"),
+    )
+    diff = ImageChops.difference(closed.convert("RGB"), opened.convert("RGB"))
+    assert diff.getbbox() is not None
+    assert diff.crop((0, 0, slot.w, 28)).getbbox() is None
+
+
+@pytest.mark.parametrize("block", BLOCK_NAMES)
+def test_a_wrapped_value_of_another_shape_falls_back_to_no_data(block, monkeypatch):
+    slot = SLOT_CASES[sizes_for(block)[0]]
+    for junk in (None, "x", 5, (), ("other",)):
+        drawn = spy(monkeypatch)
+        v = BlockView(block, {}, None, ("stale", "2026-11-30T14:40Z", junk), True)
+        img = render_slot(slot, block, {}, v, NOW, tz=LA).crop(slot.box)
+        assert "No data" in drawn, junk
+        assert colors(img) <= SIX and PURE["yellow"] in colors(img)
+
+
+@pytest.mark.parametrize("block", BLOCK_NAMES)
+def test_a_wrapped_value_with_the_right_prefix_never_raises(block):
+    slot = SLOT_CASES[sizes_for(block)[0]]
+    rng = random.Random(f"wrapped-{block}")
+    for junk in ((block,), (block, _junk(rng)), (block,) + (_junk(rng),) * 6):
+        v = BlockView(block, {}, None, ("stale", "2026-11-30T14:40Z", junk), True)
+        img = render_slot(slot, block, {}, v, NOW, tz=LA).crop(slot.box)
+        assert colors(img) <= SIX and PURE["yellow"] in colors(img)
+
+
+def _label_widths(monkeypatch, slot, block, v):
+    """Widths of every text drawn in the strip row, by the font that drew it."""
+    seen = []
+    original = ImageDraw.ImageDraw.text
+
+    def record(self, xy, text, *args, **kwargs):
+        font = kwargs.get("font")
+        if font is not None and slot.y <= xy[1] <= slot.y + 34:
+            seen.append((text, self.textlength(text, font=font)))
+        return original(self, xy, text, *args, **kwargs)
+
+    monkeypatch.setattr(ImageDraw.ImageDraw, "text", record)
+    render_slot(slot, block, {}, v, NOW, tz=LA)
+    return seen
+
+
+@pytest.mark.parametrize("block", BLOCK_NAMES)
+def test_the_strip_label_fits_the_tile_at_every_slot_width(block, monkeypatch):
+    old = NOW - timedelta(hours=3)
+    for size in sizes_for(block):
+        slot = SLOT_CASES[size]
+        for v in (view(block, slot, as_of=old), _null_view(block)):
+            texts = _label_widths(monkeypatch, slot, block, v)
+            title = _title(block)
+            labels = [(t, w) for t, w in texts if t.startswith(title)]
+            assert labels, (block, size)
+            for text, width in labels:
+                assert width <= slot.w - 24, (block, size, text, width)
+
+
+def test_the_strip_falls_back_in_order(monkeypatch):
+    old = NOW - timedelta(hours=3)
+    slot = SLOT_CASES["small-185x144"]
+    v = view("claude", slot, as_of=old)
+    texts = [
+        t
+        for t, _ in _label_widths(monkeypatch, slot, "claude", v)
+        if t.startswith("Claude")
+    ]
+    # the full label (198 px) cannot fit 161 px; the next shorter one is chosen
+    assert texts[0] != "Claude Code: no data since 06:43"
+    assert texts[0] in ("Claude Code: no data 06:43", "Claude Code: stale")
+
+
+@pytest.mark.parametrize("layout", ["dense", "six", "two-wide-four"])
+def test_a_stale_board_draws_nothing_outside_its_tiles(layout):
+    from blocksamples import full_board
+    from nightstand.boards.layouts import SLOTS
+    from nightstand.boards.spec import block_fits
+    from nightstand.screens.board import render_board
+
+    kinds = ["calendar", "weather", "temp", "garage", "litter", "printer", "claude"]
+    blocks: list[str] = []
+    for slot in SLOTS[layout]:
+        blocks.append(
+            next(b for b in kinds if block_fits(b, slot.size) and b not in blocks)
+        )
+    board, views = full_board(layout, blocks, as_of=NOW - timedelta(hours=3))
+    image = render_board(board, layout, views, NOW, tz=LA).convert("RGB")
+    inside = Image.new("L", image.size, 0)
+    for slot in SLOTS[layout]:
+        inside.paste(255, slot.box)
+    outside = Image.composite(
+        Image.new("RGB", image.size, (255, 255, 255)),
+        image,
+        inside,
+    )
+    white = Image.new("RGB", image.size, (255, 255, 255))
+    stray = ImageChops.difference(outside, white)
+    assert stray.getbbox() is None, stray.getbbox()
+
+
+def test_a_stale_offline_printer_shows_its_last_state_under_the_strip(monkeypatch):
+    slot = SLOT_CASES["large-456"]
+    old = NOW - timedelta(hours=3)
+    data = doc_for("printer", NOW, online=False)
+    drawn = spy(monkeypatch)
+    v = view("printer", slot, as_of=old, data=data)
+    render_slot(slot, "printer", {}, v, NOW, tz=LA)
+    assert "Printing" in drawn and "34%" in drawn or "30%" in drawn
+    assert "Offline" not in drawn and "No link" not in drawn
+    assert "3D printer: no data since 06:43" in drawn
+
+
+def test_a_stale_tile_does_not_change_as_the_clock_runs():
+    """Snapshot rule: a stale printer age and calendar Now chip stay as they were."""
+    old = NOW - timedelta(hours=3)
+    ended = iso(old - timedelta(minutes=20))
+    printer = doc_for("printer", NOW, state="finished", finished_at=ended)
+    start = old - timedelta(minutes=5)
+    cal = {
+        "calendars": [{"id": "cal-1", "color": "#3b7dd8", "stale": False}],
+        "events": [
+            {
+                "calendar": "cal-1",
+                "start": iso(start),
+                "end": iso(start + timedelta(hours=6)),
+                "title": "Long meeting",
+                "all_day": False,
+            }
+        ],
+    }
+    for block, data, size in (
+        ("printer", printer, "small-200x144"),
+        ("calendar", cal, "large-456"),
+    ):
+        slot = SLOT_CASES[size]
+        images = []
+        for later in (NOW, NOW + timedelta(hours=2), NOW + timedelta(hours=60)):
+            v = view(block, slot, now=later, as_of=old, data=data)
+            images.append(render_slot(slot, block, {}, v, later, tz=LA))
+        for other in images[1:]:
+            assert ImageChops.difference(images[0], other).getbbox() is None, block
+    # and the calendar still draws Now, computed at the last good time
+    texts: list[str] = []
+    slot = SLOT_CASES["large-456"]
+    v = view("calendar", slot, now=NOW + timedelta(hours=2), as_of=old, data=cal)
+    original = ImageDraw.ImageDraw.text
+
+    def record(self, xy, text, *args, **kwargs):
+        texts.append(text)
+        return original(self, xy, text, *args, **kwargs)
+
+    import unittest.mock as mock
+
+    with mock.patch.object(ImageDraw.ImageDraw, "text", record):
+        render_slot(slot, "calendar", {}, v, NOW + timedelta(hours=2), tz=LA)
+    assert "Now" in texts
 
 
 def _title(block):

@@ -8,8 +8,10 @@ outline, header with the block's name, "No look yet") until its look lands.
 Look conventions (see the approved mockup): rounded tiles with a 3 px black
 outline and a header band (a light tint per block, or black), wide Inter Black
 numerals, black on white. A block whose data is missing or stale keeps the same
-tile under a yellow header strip ("Garage: stale") with "No data" and the time of
-the last good data in the body, so a dead source never blanks a tile.
+tile under a yellow header strip. A stale block that still has data keeps its last
+value in the body, drawn by the same renderer as a live one, and the strip reads
+"Garage: no data since 09:12". A block with no data at all reads "Garage: stale"
+over "No data", so a dead source never blanks a tile.
 Everything is drawn in the six pure colors and tint targets; the targets become
 ordered dithers (``screens.blocks.tints``) just before the final snap, so every
 pixel is one of the six.
@@ -31,7 +33,7 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Callable, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, tzinfo
 
 from PIL import Image, ImageDraw, ImageFont
@@ -193,17 +195,60 @@ def _draw_slot(
         view = BlockView(block, board_slot.options, None, ("stale", None), True)
     title = TITLES.get(block, block)
     look_for = BLOCK_LOOKS.get(block)
-    if not _is_live(block, view):
+    kept = _kept_view(block, view)
+    if kept is None and not _is_live(block, view):
         _draw_stale(draw, slot, title, view, context)
         return
+    since = _since(view.value, context.tz) if kept is not None else None
+    body = kept if kept is not None else view
+    if kept is not None and view.doc is not None and view.doc.as_of is not None:
+        # The kept value is a snapshot: draw it with the clock of its last data.
+        context = replace(context, now=view.doc.as_of)
     try:
-        look = look_for(view, slot, context) if look_for is not None else None
-        tile = draw_tile(draw, slot, title, False, context.fonts, look)
-        BLOCK_RENDERERS.get(block, placeholder_block)(draw, tile, view, context)
+        look = look_for(body, slot, context) if look_for is not None else None
+        tile = draw_tile(
+            draw,
+            slot,
+            title,
+            False,
+            context.fonts,
+            look,
+            strip=_strip_labels(title, since) if kept is not None else None,
+        )
+        BLOCK_RENDERERS.get(block, placeholder_block)(draw, tile, body, context)
     except Exception:  # a renderer must never stop the board
         # Never log the exception text: it could carry a title from the data.
         logger.warning("%s block failed to render; drawing its stale look", block)
         _draw_stale(draw, slot, title, view, context)
+
+
+def _kept_view(block: str, view: BlockView) -> BlockView | None:
+    """The live view a stale block keeps, from ``("stale", minute, live value)``.
+
+    ``None`` unless the view is stale and carries a value of its own block type;
+    anything malformed gets the "No data" look instead.
+    """
+    value = view.value
+    if not (view.stale and isinstance(value, tuple) and len(value) == 3):
+        return None
+    inner = value[2]
+    if value[0] != "stale" or block == "time":
+        return None
+    if not (isinstance(inner, tuple) and inner[:1] == (block,)):
+        return None
+    return replace(view, value=inner, stale=False)
+
+
+def _strip_labels(title: str, since: str | None) -> tuple[str, ...]:
+    """The strip text for a kept value, longest first; the first that fits is drawn."""
+    if since:
+        return (
+            f"{title}: no data since {since}",
+            f"{title}: no data {since}",
+            f"{title}: stale",
+            title,
+        )
+    return (f"{title}: no data", f"{title}: stale", title)
 
 
 def _is_live(block: str, view: BlockView) -> bool:
@@ -223,7 +268,7 @@ def _draw_stale(draw, slot, title, view, context) -> None:
 
 def _since(value: ShownValue, tz: tzinfo | None) -> str | None:
     """The clock time of the last good data, from a stale shown value."""
-    if not (isinstance(value, tuple) and len(value) == 2 and value[0] == "stale"):
+    if not (isinstance(value, tuple) and len(value) in (2, 3) and value[0] == "stale"):
         return None
     try:
         when = datetime.strptime(value[1], "%Y-%m-%dT%H:%MZ").replace(tzinfo=UTC)
@@ -262,13 +307,19 @@ def draw_tile(
     stale: bool,
     fonts: FontLoader = bundled_font,
     look: Look | None = None,
+    strip: Sequence[str] | None = None,
 ) -> Tile:
     """Draw the outlined tile with its header band, and return its inner box.
 
     ``look`` dresses a live tile (body color, tinted band, black plate, band
-    text). A stale tile always gets the plain white body and the yellow band.
+    text). A stale tile with no value to keep gets the plain white body and the
+    yellow band. ``strip`` is a stale tile that keeps its value: the look still
+    dresses the body, and the band is flat yellow with the first of these labels
+    that fits the tile at the smallest font (the last one when none does).
     """
-    look = Look() if stale or look is None else look
+    kept = strip is not None
+    stale = stale or kept
+    look = Look() if look is None or (stale and not kept) else look
     x, y, w, h = slot.x, slot.y, slot.w, slot.h
     band = 28 if h >= 140 else 24
     radius = 14
@@ -276,7 +327,10 @@ def draw_tile(
     ink = WHITE if look.plate else INK.get(look.body, BLACK)
     draw.rounded_rectangle([x, y, x + w - 1, y + h - 1], radius, fill=look.body)
     if stale:
-        fill, band_ink, label = YELLOW, BLACK, f"{title}: stale"
+        fill, band_ink = YELLOW, BLACK
+        label = _fitting_label(
+            draw, tuple(strip) if strip else (f"{title}: stale", title), w - 24, fonts
+        )
     elif look.band is not None:
         fill, band_ink, label = look.band, BLACK, title
     else:
@@ -292,7 +346,7 @@ def draw_tile(
             [x + 8, y + band + 6, x + w - 9, y + h - 9], 9, fill=BLACK
         )
     draw.rounded_rectangle([x, y, x + w - 1, y + h - 1], radius, outline=BLACK, width=3)
-    if (look.band is not None or look.plate) and not stale:
+    if (look.band is not None or look.plate) and (not stale or kept):
         draw.line(
             [(x + 2, y + band + 1), (x + w - 3, y + band + 1)], fill=BLACK, width=3
         )
@@ -307,7 +361,7 @@ def draw_tile(
         99,
         fonts,
         high=19 if h < 400 else 21,
-        low=12,
+        low=STRIP_FLOOR,
     )
     draw.text(
         (x + 13, y + band / 2 + cap_height(label_font.size) / 2 + 1),
@@ -337,6 +391,17 @@ def draw_tile(
 
 
 cap_height = cap
+
+STRIP_FLOOR = 12
+
+
+def _fitting_label(draw, labels: tuple[str, ...], max_width: float, fonts) -> str:
+    """The first label that fits ``max_width`` at the smallest strip font."""
+    floor = fonts("bold", STRIP_FLOOR)
+    for label in labels:
+        if draw.textlength(label, font=floor) <= max_width:
+            return label
+    return labels[-1]
 
 
 def fit_font(

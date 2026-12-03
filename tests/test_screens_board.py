@@ -233,14 +233,17 @@ def test_the_stale_strip_is_flat_yellow_with_its_text_and_a_live_band_is_black(
     image = render_board(board, "dense", views(board, stale={0, 3}), NOW, tz=LA)
     for index in (0, 3):
         title = board_screen.TITLES[board.slots[index].block]
-        assert f"{title}: stale" in drawn
+        # the longest label that fits the tile; never the bare title for these
+        assert any(t.startswith(f"{title}: ") and "06:43" in t for t in drawn) or (
+            f"{title}: stale" in drawn
+        )
     rgb = image.convert("RGB")
     for index, stale in ((0, True), (3, True), (2, False), (4, False)):
         slot = SLOTS["dense"][index]
-        # A patch in the header band, right of the label. A stale band is flat
+        # A patch in the header band above the label glyphs. A stale band is flat
         # yellow; a live band is a tint, which is a dither, never one flat color.
         patch = rgb.crop(
-            (slot.x + slot.w - 30, slot.y + 6, slot.x + slot.w - 10, slot.y + 20)
+            (slot.x + 30, slot.y + 3, slot.x + 50, slot.y + 5)
         )
         colors = {c for _, c in patch.getcolors()}
         assert (colors == {PURE["yellow"]}) == stale, index

@@ -307,14 +307,27 @@ value, and a slot redraws only when its value changes:
 | marker | the health marker appears or clears: a pseudo slot with its own corner box, so the mirror never diverges from the panel |
 
 A stale block (`now - as_of > stale_after_s`, `as_of` missing, or `data` null; the
-forecast after two hours without a fetch) has the value `("stale", minute of the last
-good data)`, or `("stale", None)` when `data` is null (the envelope's moving `as_of`
-never counts), so going stale and coming back each count as a change. Every reducer
-is total: numbers must be finite and under 1e9, a bad calendar id is dropped, and a
-reducer that raises reads as stale. The Claude block is pinned with the hub and the
-Mac feed: `blocks.claude.data = {"limits": [{"id": "five_hour" | "weekly", "label":
-"5 hours" | "Week", "percent": int 0 to 100 (percent used), "resets_at": ISO-8601 with
-offset}]}`, `stale_after_s` 600, `data: null` when there is none. Unknown ids are
+forecast after two hours without a fetch) keeps its last value: its shown value is
+`("stale", minute of the last good data, the live value of that data)`, so the wrapped
+value is the same reduced, bucketed value the live block would have. When `data` is
+null there is nothing to keep and the value is `("stale", None)` (the envelope's
+moving `as_of` never counts). Going stale and coming back each count as a change.
+
+The kept value is a frozen snapshot: it is reduced with `now = as_of` (the printer's
+age bucket, the calendar's ended events, "Now", "Soon" and "Tmrw" are all computed
+at the last good time) and the renderer draws it with the same clock. So a stale
+tile redraws only when the wrapped value or the as_of minute changes, never because
+the clock ran. An offline printer (`online: false`) is a live "Offline" tile while
+its data is fresh (about three minutes after the hub marks it offline). Once it
+goes stale the kept value reads online, so the tile shows its last state and
+percent under the strip. Urgent events are never raised from a stale value, and a
+failure already drawn under a stale tile is not an event when the block returns.
+
+Every reducer is total: numbers must be finite and under 1e9, a bad calendar id is
+dropped, and a reducer that raises reads as stale (`("stale", None)`). The Claude
+block is pinned with the hub and the Mac feed: `blocks.claude.data = {"limits":
+[{"id": "five_hour" | "weekly", "label": "5 hours" | "Week", "percent": int 0 to 100
+(percent used), "resets_at": ISO-8601 with offset}]}`, `stale_after_s` 600, `data: null` when there is none. Unknown ids are
 ignored and a missing or invalid gauge shows "no data". Printer data follows the hub's
 printer block (`state`, `percent`, `minutes_left`, `urgent`, `online`, `finished_at`,
 `failed_at`). Unknown keys read as absent and a wrong type reads as null.
@@ -396,10 +409,15 @@ coarse search (`RUNTIME_STEP = 4` of the 64 cells, deterministic, about 7 ms a c
 rules, outlines and state colors (lit gauge segments, mercury, red failed and
 yellow open tiles) stay solid inks. A tile never draws a color outside the six.
 
-**Stale look.** A stale block (or one whose shown value does not belong to it, or
-whose renderer raised) keeps the tile under a flat yellow band "Title: stale" with
-"No data" and "since HH:MM" (24 hour) (the minute of the last good data in the frame's zone,
-from the stale shown value only). It is never blank and never raises on null,
+**Stale look.** A stale block with a kept value draws its normal body from the wrapped
+value (the same look and renderer as a live tile, so the body equals the live tile
+pixel for pixel) under a flat yellow strip "Title: no data since HH:MM" (padded 24 hour,
+the minute of the last good data in the frame's zone, from the stale shown value only).
+The strip never leaves the tile: when the label does not fit at the 12 px floor it
+falls back to "Title: no data HH:MM", then "Title: stale", then the title alone.
+A block with no data (null `data`, a shown value that does not belong to it, a
+malformed wrapped value, or a renderer that raised) keeps the tile under the strip
+"Title: stale" with "No data" in the body. It is never blank and never raises on null,
 wrong-typed, NaN, huge or missing data (seeded hostile-data tests, 10,000 events).
 
 **Never drawn or logged.** Event titles and the printer job name are never
