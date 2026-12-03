@@ -89,15 +89,15 @@ def test_urgent_stays_last_in_the_printer_value():
     assert view("printer", SLOT_CASES["small-200x144"], data=d).value[-1] is True
 
 
-# 3. 24 hour times, tomorrow ---------------------------------------------------
+# 3. 12 hour times, tomorrow ---------------------------------------------------
 
 
-def test_calendar_times_are_24_hour(monkeypatch):
+def test_calendar_times_are_12_hour_with_am_pm(monkeypatch):
     drawn = spy(monkeypatch)
     tile("calendar", "large-456")
-    assert "13:30" in drawn and "17:30" in drawn
-    assert "09:30" in drawn and "9:30" not in drawn  # padded: HH:MM
-    assert "1:30" not in drawn
+    assert "1:30" in drawn and "5:30" in drawn and "9:30" in drawn
+    assert "PM" in drawn and "AM" in drawn
+    assert "13:30" not in drawn and "09:30" not in drawn  # never 24 hour
 
 
 def _tomorrow_data():
@@ -121,7 +121,7 @@ def _tomorrow_data():
 def test_an_event_on_a_later_local_day_says_tmrw(monkeypatch):
     drawn = spy(monkeypatch)
     tile("calendar", "large-456", data=_tomorrow_data())
-    assert drawn.count("Tmrw") == 1 and "08:15" in drawn
+    assert drawn.count("Tmrw") == 1 and "8:15" in drawn and "AM" in drawn
 
 
 def test_the_day_flag_flips_once_at_local_midnight():
@@ -146,17 +146,18 @@ def test_a_tomorrow_all_day_event_is_marked_in_the_strip(monkeypatch):
     assert any(t.startswith("Tmrw") and "Trash day" in t for t in drawn)
 
 
-def test_the_stale_body_reads_24_hour(monkeypatch):
+def test_the_stale_body_reads_12_hour(monkeypatch):
     now = NOW.replace(hour=20)
     slot = SLOT_CASES["small-200x144"]
     v = view("garage", slot, now=now, as_of=now - timedelta(hours=3))
     drawn = spy(monkeypatch)
     render_slot(slot, "garage", {}, v, now, tz=LA)
-    assert "Garage: no data since 17:43" in drawn
+    # the longest label that fits a 200 px tile: "since" no longer fits with AM/PM
+    assert "Garage: no data 5:43 PM" in drawn
     drawn.clear()
     early = view("garage", slot, now=NOW, as_of=NOW - timedelta(hours=3))
     render_slot(slot, "garage", {}, early, NOW, tz=LA)
-    assert "Garage: no data since 06:43" in drawn
+    assert "Garage: no data 6:43 AM" in drawn
 
 
 def test_large_tall_calendars_list_six_events():
@@ -260,7 +261,7 @@ def test_tomorrow_golden(assert_golden):
 def test_the_wide_slot_marks_a_tomorrow_event(monkeypatch):
     drawn = spy(monkeypatch)
     tile("calendar", "wide", data=_tomorrow_data())
-    assert drawn.count("Tmrw") == 1 and "08:15" in drawn
+    assert drawn.count("Tmrw") == 1 and "8:15" in drawn and "AM" in drawn
 
 
 def test_the_wide_slot_marks_nothing_for_tonight(monkeypatch):

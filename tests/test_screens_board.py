@@ -203,7 +203,7 @@ def test_the_time_tile_draws_the_floored_time_and_date(monkeypatch):
     drawn = _spy(monkeypatch)
     render_board(board, "focus", views(board), NOW, tz=LA)
     assert "As of" in drawn
-    assert "9:30" in drawn  # 9:43 floored to the quarter hour
+    assert "9:30" in drawn and "AM" in drawn  # 9:43 floored to the quarter hour
     assert "Monday" in drawn
     assert "30 November" in drawn
 
@@ -234,7 +234,7 @@ def test_the_stale_strip_is_flat_yellow_with_its_text_and_a_live_band_is_black(
     for index in (0, 3):
         title = board_screen.TITLES[board.slots[index].block]
         # the longest label that fits the tile; never the bare title for these
-        assert any(t.startswith(f"{title}: ") and "06:43" in t for t in drawn) or (
+        assert any(t.startswith(f"{title}: ") and "6:43 AM" in t for t in drawn) or (
             f"{title}: stale" in drawn
         )
     rgb = image.convert("RGB")

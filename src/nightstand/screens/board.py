@@ -23,7 +23,7 @@ two documents with equal shown values draw identical pixels.
 
 The time block shows the render time floored to 15 minutes under an "As of"
 header, never a live clock: a frame that redraws every few minutes must not
-pretend to be a clock.
+pretend to be a clock. Times are 12 hour with a small AM or PM (``Pen.clock``).
 
 A renderer that raises is replaced by the stale look of that tile; the board
 always renders.
@@ -48,7 +48,7 @@ from nightstand.screens.blocks.tints import T, Tints, apply_tints
 from nightstand.sources.boarddata import BlockDoc
 from nightstand.sources.framecontrol import Board, BoardSlot
 from nightstand.sources.weather import Forecast
-from nightstand.text import Weight, clock_time
+from nightstand.text import Weight, clock12, clock12_parts
 from nightstand.text import font as bundled_font
 
 logger = logging.getLogger(__name__)
@@ -275,7 +275,7 @@ def _since(value: ShownValue, tz: tzinfo | None) -> str | None:
     try:
         when = datetime.strptime(value[1], "%Y-%m-%dT%H:%MZ").replace(tzinfo=UTC)
         local = when.astimezone(tz) if tz is not None else when
-        return f"{local.hour:02d}:{local.minute:02d}"
+        return clock12(local)
     except (TypeError, ValueError, OverflowError):
         return None
 
@@ -293,6 +293,12 @@ def stale_body(
     word = p.fit("No data", "black", tile.iw, tile.ih * 0.34, 44, 14)
     sub = f"since {since}" if since else None
     sub_font = p.font("bold", max(13, min(26, int(word.size * 0.6))))
+    if sub:  # the time is never cut: shrink to the 12 px floor, then drop "since"
+        start = max(12, sub_font.size)
+        sub_font = p.fit(sub, "bold", tile.iw, 99, start, STRIP_FLOOR)
+        if p.tw(sub, sub_font) > tile.iw:
+            sub = since
+            sub_font = p.fit(sub, "bold", tile.iw, 99, start, STRIP_FLOOR)
     gap = 10
     total = cap(word.size) + (gap + cap(sub_font.size) if sub else 0)
     y = tile.iy + (tile.ih - total) / 2
@@ -449,15 +455,16 @@ def time_block(
 ) -> None:
     """The time block: "as of" time, weekday chip and date, from the render time."""
     render_time = floor_time(context.now, context.tz)
-    clock = clock_time(render_time)
+    parts = clock12_parts(render_time)
+    pen = Pen(draw, context.fonts)
     weekday = WEEKDAYS[render_time.weekday()]
     month = MONTHS[render_time.month - 1]
     ix, iy, iw, ih = tile.ix, tile.iy, tile.iw, tile.ih
     fonts = context.fonts
     horizontal = tile.slot.w > 1.5 * tile.slot.h
     if horizontal:
-        big = fit_font(draw, clock, "black", iw * 0.52, ih * 0.92, fonts)
-        _top(draw, ix, iy + (ih - cap_height(big.size)) / 2, clock, big)
+        size = _fit_clock(pen, parts, iw * 0.52, ih * 0.92)
+        pen.clock(ix, iy + (ih - cap_height(size)) / 2, parts, "black", size, BLACK)
         rx = ix + iw * 0.58
         chip_font = fit_font(draw, weekday, "black", iw * 0.4, ih * 0.3, fonts, 40)
         chip_h = cap_height(chip_font.size) + 16
@@ -466,9 +473,9 @@ def time_block(
         date_font = fit_font(draw, date, "bold", iw * 0.4, ih * 0.3, fonts, 40, 20)
         _top(draw, rx + 2, iy + ih * 0.06 + chip_h + max(8, ih * 0.08), date, date_font)
         return
-    big = fit_font(draw, clock, "black", iw, ih * (0.62 if ih > 150 else 0.6), fonts)
-    _top(draw, ix, iy, clock, big)
-    y2 = iy + cap_height(big.size) + max(10, ih * 0.06)
+    size = _fit_clock(pen, parts, iw, ih * (0.62 if ih > 150 else 0.6))
+    pen.clock(ix, iy, parts, "black", size, BLACK)
+    y2 = iy + cap_height(size) + max(10, ih * 0.06)
     chip_font = fonts("black", 24 if ih > 150 else 19)
     name = weekday if iw > 300 else weekday[:3]
     chip_h = cap_height(chip_font.size) + 14
@@ -482,6 +489,17 @@ def time_block(
         fill=BLACK,
         anchor="ls",
     )
+
+
+def _fit_clock(pen: Pen, parts, max_width: float, max_height: float) -> int:
+    """The largest digit size at which digits plus the small AM or PM fit."""
+    for size in range(240, 10, -1):
+        if (
+            pen.clock_width(parts, "black", size) <= max_width
+            and cap_height(size) <= max_height
+        ):
+            return size
+    return 11
 
 
 def _top(draw, x, y, text, font) -> None:
