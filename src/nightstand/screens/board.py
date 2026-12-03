@@ -201,6 +201,9 @@ def _draw_slot(
         return
     since = _since(view.value, context.tz) if kept is not None else None
     body = kept if kept is not None else view
+    if kept is not None and view.doc is not None and view.doc.as_of is not None:
+        # The kept value is a snapshot: draw it with the clock of its last data.
+        context = replace(context, now=view.doc.as_of)
     try:
         look = look_for(body, slot, context) if look_for is not None else None
         tile = draw_tile(
@@ -210,7 +213,7 @@ def _draw_slot(
             False,
             context.fonts,
             look,
-            strip=_strip_label(title, since) if kept is not None else None,
+            strip=_strip_labels(title, since) if kept is not None else None,
         )
         BLOCK_RENDERERS.get(block, placeholder_block)(draw, tile, body, context)
     except Exception:  # a renderer must never stop the board
@@ -236,8 +239,16 @@ def _kept_view(block: str, view: BlockView) -> BlockView | None:
     return replace(view, value=inner, stale=False)
 
 
-def _strip_label(title: str, since: str | None) -> str:
-    return f"{title}: no data since {since}" if since else f"{title}: no data"
+def _strip_labels(title: str, since: str | None) -> tuple[str, ...]:
+    """The strip text for a kept value, longest first; the first that fits is drawn."""
+    if since:
+        return (
+            f"{title}: no data since {since}",
+            f"{title}: no data {since}",
+            f"{title}: stale",
+            title,
+        )
+    return (f"{title}: no data", f"{title}: stale", title)
 
 
 def _is_live(block: str, view: BlockView) -> bool:
@@ -296,14 +307,15 @@ def draw_tile(
     stale: bool,
     fonts: FontLoader = bundled_font,
     look: Look | None = None,
-    strip: str | None = None,
+    strip: Sequence[str] | None = None,
 ) -> Tile:
     """Draw the outlined tile with its header band, and return its inner box.
 
     ``look`` dresses a live tile (body color, tinted band, black plate, band
     text). A stale tile with no value to keep gets the plain white body and the
     yellow band. ``strip`` is a stale tile that keeps its value: the look still
-    dresses the body, and the band is flat yellow with this text.
+    dresses the body, and the band is flat yellow with the first of these labels
+    that fits the tile at the smallest font (the last one when none does).
     """
     kept = strip is not None
     stale = stale or kept
@@ -315,7 +327,10 @@ def draw_tile(
     ink = WHITE if look.plate else INK.get(look.body, BLACK)
     draw.rounded_rectangle([x, y, x + w - 1, y + h - 1], radius, fill=look.body)
     if stale:
-        fill, band_ink, label = YELLOW, BLACK, strip or f"{title}: stale"
+        fill, band_ink = YELLOW, BLACK
+        label = _fitting_label(
+            draw, tuple(strip) if strip else (f"{title}: stale", title), w - 24, fonts
+        )
     elif look.band is not None:
         fill, band_ink, label = look.band, BLACK, title
     else:
@@ -346,7 +361,7 @@ def draw_tile(
         99,
         fonts,
         high=19 if h < 400 else 21,
-        low=12,
+        low=STRIP_FLOOR,
     )
     draw.text(
         (x + 13, y + band / 2 + cap_height(label_font.size) / 2 + 1),
@@ -376,6 +391,17 @@ def draw_tile(
 
 
 cap_height = cap
+
+STRIP_FLOOR = 12
+
+
+def _fitting_label(draw, labels: tuple[str, ...], max_width: float, fonts) -> str:
+    """The first label that fits ``max_width`` at the smallest strip font."""
+    floor = fonts("bold", STRIP_FLOOR)
+    for label in labels:
+        if draw.textlength(label, font=floor) <= max_width:
+            return label
+    return labels[-1]
 
 
 def fit_font(

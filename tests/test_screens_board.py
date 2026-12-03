@@ -233,7 +233,10 @@ def test_the_stale_strip_is_flat_yellow_with_its_text_and_a_live_band_is_black(
     image = render_board(board, "dense", views(board, stale={0, 3}), NOW, tz=LA)
     for index in (0, 3):
         title = board_screen.TITLES[board.slots[index].block]
-        assert f"{title}: no data since 06:43" in drawn
+        # the longest label that fits the tile; never the bare title for these
+        assert any(t.startswith(f"{title}: ") and "06:43" in t for t in drawn) or (
+            f"{title}: stale" in drawn
+        )
     rgb = image.convert("RGB")
     for index, stale in ((0, True), (3, True), (2, False), (4, False)):
         slot = SLOTS["dense"][index]

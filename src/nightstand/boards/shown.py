@@ -5,7 +5,8 @@ The redraw planner compares the value drawn with the new one, so a block redraws
 only when this value differs. The reducers are pure.
 
 A stale block keeps its last value: ``("stale", as_of minute, live value)``, the
-live value being the one the block would show from its last data. With no data
+live value being the one the block would show from its last data at the time of
+that data (a frozen snapshot; a kept printer reads online). With no data
 there is nothing to keep and the value is ``("stale", None)``. A source going
 stale, or coming back, is a change, and a stale block changes again only when
 the kept value or the minute does.
@@ -115,10 +116,13 @@ def _shown_value(block, options, doc, now, tz, rect_size, forecast, forecast_at)
         return ("unknown", block)
     if not doc.is_stale(now):
         return _reduce(block, reducer, doc.data, options, now, rect_size, tz)
-    try:
-        kept = _reduce(block, reducer, doc.data, options, now, rect_size, tz)
-    except Exception:  # odd last data keeps nothing; never log it
-        return stale_value(None)
+    # A stale tile is a frozen snapshot: reduced at the last good time, so the
+    # clock never moves it (printer age, calendar ended events, Now, Soon, Tmrw).
+    at = doc.as_of if doc.as_of is not None else now
+    kept = _reduce(block, reducer, doc.data, options, at, rect_size, tz)
+    if block == "printer" and kept[5] is False:
+        # An offline printer keeps its last state and percent under the strip.
+        kept = kept[:5] + (True,) + kept[6:]
     return stale_value(doc.as_of, kept)
 
 
@@ -457,6 +461,8 @@ def urgent_event(
     ):
         return None
     was_stale = previous[0] == "stale"
+    if was_stale and _kept_printer_urgent(previous):
+        return None  # a failure already drawn under a stale tile is not an event
     if block == "printer" and new[0] == "printer" and new[-1] is True:
         if not was_stale and (previous[0] != "printer" or previous[-1] is True):
             return None
@@ -474,3 +480,13 @@ def urgent_event(
         ):
             return f"garage:{text(data, 'since') or new[1]}"
     return None
+
+
+def _kept_printer_urgent(previous: tuple) -> bool:
+    kept = previous[2] if len(previous) == 3 else None
+    return (
+        isinstance(kept, tuple)
+        and kept[:1] == ("printer",)
+        and len(kept) > 1
+        and kept[-1] is True
+    )

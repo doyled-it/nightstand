@@ -239,6 +239,17 @@ def test_going_stale_with_a_kept_value_is_one_push_then_value_changes_redraw():
     assert plan(minutes(30), live, prev=after, last_push=minutes(10))[0] == "region"
 
 
+def test_the_gap_holds_a_stale_value_change():
+    kept = vals(v2=("stale", "2026-11-30T08:55Z", ("garage", "closed")))
+    moved = vals(v2=("stale", "2026-11-30T08:55Z", ("garage", "open")))
+    after = redraw.after_push(
+        drawn(values=vals()), KEY, LAYOUT, kept, minutes(10), "region"
+    )
+    # inside the 5 minute gap the change waits, then goes out in one push
+    assert plan(minutes(12), moved, prev=after, last_push=minutes(10)) == ("none",)
+    assert plan(minutes(15), moved, prev=after, last_push=minutes(10))[0] == "region"
+
+
 # --- urgent slots -------------------------------------------------------------
 
 
