@@ -293,11 +293,12 @@ def stale_body(
     word = p.fit("No data", "black", tile.iw, tile.ih * 0.34, 44, 14)
     sub = f"since {since}" if since else None
     sub_font = p.font("bold", max(13, min(26, int(word.size * 0.6))))
-    if sub:  # the time is never cut: shrink the line, then drop "since"
-        sub_font = p.fit(sub, "bold", tile.iw, 99, sub_font.size, 11)
+    if sub:  # the time is never cut: shrink to the 12 px floor, then drop "since"
+        start = max(12, sub_font.size)
+        sub_font = p.fit(sub, "bold", tile.iw, 99, start, STRIP_FLOOR)
         if p.tw(sub, sub_font) > tile.iw:
             sub = since
-            sub_font = p.fit(sub, "bold", tile.iw, 99, sub_font.size, 11)
+            sub_font = p.fit(sub, "bold", tile.iw, 99, start, STRIP_FLOOR)
     gap = 10
     total = cap(word.size) + (gap + cap(sub_font.size) if sub else 0)
     y = tile.iy + (tile.ih - total) / 2

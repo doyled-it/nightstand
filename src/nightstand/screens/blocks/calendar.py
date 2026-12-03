@@ -35,9 +35,19 @@ from nightstand.screens.blocks.tints import T
 from nightstand.text import clock12_parts
 
 _ALL_DAY_META = 26
-#: Where the dot and the title start in a large-slot row, clear of "12:30 PM".
-DOT_X = 122
-TITLE_X = 140
+#: Clear space between a row's clock and its dot, and the dot radius.
+CLOCK_GAP = 5
+DOT_R = 8
+
+
+def widest_clock(p: Pen, size: float) -> float:
+    """The widest ``Pen.clock`` at ``size`` over every 12 hour time ("10:44 AM")."""
+    return max(
+        p.clock_width((f"{h}:{m:02d}", s), "black", size)
+        for h in range(1, 13)
+        for m in range(60)
+        for s in ("AM", "PM")
+    )
 
 
 def _data(view) -> dict:
@@ -166,6 +176,10 @@ def render(draw, tile, view, context) -> None:
         fill = W if stale else context.tints.color(hex_)
         p.circle(cx, cy, r, fill=fill, outline=W if on_black else K, width=2)
 
+    def chip_width(pen, marker) -> int:
+        word = "Now" if marker == "now" else "Soon"
+        return int(pen.tw(word, pen.font("black", 17))) + 18
+
     def chip(x, y, marker, align="l") -> int:
         if marker == "now":
             return p.pill(x, y, "Now", p.font("black", 17), R, W, padx=9, h=26, a=align)
@@ -218,16 +232,29 @@ def render(draw, tile, view, context) -> None:
             top = iy + (ih - (cap(30) + 9 + cap(24))) / 2
             stamp = _clock(event, context)
             dx = p.clock(x0 + 10, top, stamp, "black", 30, col) + 18
-            dot(dx, top + cap(30) / 2, 8, event.calendar, inverse)
-            if days[i]:  # clear of the Now and Soon chip at the right
-                p.mid(dx + 14, top + cap(30) / 2, "Tmrw", p.font("bold", 15), col)
+            dot(dx, top + cap(30) / 2, DOT_R, event.calendar, inverse)
             right = x0 + cw - 10
+            chip_left = right
+            if markers[i]:
+                chip_left = right - chip_width(p, markers[i])
+            tf = p.font("bold", 15)
+            if days[i]:
+                end = dx + 14 + p.tw("Tmrw", tf)
+                if markers[i] and end + 8 > chip_left:
+                    # a chip would cover it: stack "Tmrw" over the time as the
+                    # large rows do
+                    p.top(x0 + 10, top - cap(15) - 4, "Tmrw", tf, col)
+                else:
+                    p.mid(dx + 14, top + cap(30) / 2, "Tmrw", tf, col)
             if markers[i]:
                 right -= chip(right, top - 2, markers[i], "r") + 8
             nf = p.fit(event.title, "bold", cw - 20, 24, 24, 13)
             p.top(x0 + 10, top + cap(30) + 9, p.clip(event.title, nf, cw - 20), nf, col)
         return
 
+    # The dot and the title start clear of the widest clock the font can draw.
+    dot_x = 10 + widest_clock(p, 25) + CLOCK_GAP + DOT_R
+    title_x = dot_x + DOT_R + 10
     cols = 2 if iw >= 700 else 1
     per = math.ceil(calendar_event_count((slot.w, slot.h)) / cols)
     area = iy + ih - y
@@ -248,10 +275,10 @@ def render(draw, tile, view, context) -> None:
             p.clock(x0 + 10, mid - 3, stamp, "black", 25, col)
         else:
             p.clock(x0 + 10, mid, stamp, "black", 25, col, mid=True)
-        dot(x0 + DOT_X, mid, 8, event.calendar, inverse)
+        dot(x0 + dot_x, mid, DOT_R, event.calendar, inverse)
         right = x0 + cw - 10
         if markers[i]:
             right -= chip(right, mid - 13, markers[i], "r") + 6
-        avail = right - (x0 + TITLE_X)
+        avail = right - (x0 + title_x)
         nf = p.fit(event.title, "bold", avail, 30, 26, 14)
-        p.mid(x0 + TITLE_X, mid, p.clip(event.title, nf, avail), nf, col)
+        p.mid(x0 + title_x, mid, p.clip(event.title, nf, avail), nf, col)

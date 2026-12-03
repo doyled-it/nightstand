@@ -412,17 +412,28 @@ an id and a color only).
 zone, from `text.clock12_parts` (`("6:45", "PM")`) and `text.clock12` (`6:45 PM`):
 no padded hour, 12 AM at midnight, 12 PM at noon, no locale and never `%p`. Plain
 text uses `clock12` (the stale strip, the stale body "since 9:12 AM", and the Claude
-reset lines "resets 6:45 PM", "Mon 8:00 AM"). Where the digits carry the tile, `Pen.clock`
+reset lines "resets 6:45 PM", "Thu 8:00 AM"). Where the digits carry the tile, `Pen.clock`
 draws the digits at full size and AM or PM beside them at 60 percent, its top level
 with the digits (superscript style): the time block, the calendar rows on every
-slot (large rows move the dot and title right to clear "12:30 PM"), and the wide band
-(with the `Tmrw` stack). The time block's digits shrink to fit digits plus suffix.
-A time is never truncated with an ellipsis: strips fall back as above, the stale body
-drops "since" before shrinking below 11 px, and a Claude reset drops "resets", then
-the weekday. The all-day strip and band meta carry a title, not a time. The shown
-values are unchanged (the time block keeps the 15 minute floor; calendar and stale
-values carry the instant), so the format never triggers a redraw. `text.clock_time`
-(no suffix) remains for the now-playing "ends 9:46" line only, which is not a board.
+slot, and the wide band. The time block's digits shrink to fit digits plus suffix.
+In the calendar the dot and title start clear of the widest clock the font can draw
+(`widest_clock`, "10:44 AM"), which costs a large row about 20 px of title; with a
+Now or Soon chip the first row title can therefore fall to the 14 px floor, which is
+accepted. `Tmrw` stacks over the time on large rows; on the wide band it sits inline
+after the dot, and stacks over the time only when a Now or Soon chip would cover it
+(an event just after midnight).
+
+A time is never truncated with an ellipsis. Strips fall back as above. The stale body
+shrinks its line to the 12 px floor, then drops "since". A Claude reset drops
+"resets", then ":00" on the hour ("Thu 8 AM"); a weekly reset never loses its
+weekday, so the large 352 dials and the wide band dials narrow to leave room, and the
+wide band draws both reset lines at one size. The all-day strip and band meta carry a
+title, not a time. The shown values are unchanged (the time block keeps the 15 minute
+floor; calendar and stale values carry the instant), so the format never triggers a
+redraw. A frame that already shows a calendar or Claude tile in the old format keeps
+it after the deploy until that block's shown value changes; only the time block
+changes every 15 minutes. `text.clock_time` (no suffix) remains for the now-playing
+"ends 9:46" line only, which is not a board.
 
 **Dither and the one palette.** Every tint is drawn as an ordered Bayer 8x8
 dither of the six inks (`screens/blocks/tints.py`). `TARGETS` is the only table

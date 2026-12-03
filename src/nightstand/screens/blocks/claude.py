@@ -49,6 +49,29 @@ def gauges(view, tz) -> list[tuple[str, int | None, str | None]]:
     return out
 
 
+def _need(p: Pen, rows, size: int) -> float:
+    """Width of the plainest reset line of any gauge at ``size``: the room a dial
+    must leave so no reset line drops its weekday or its time."""
+    plain = [r[2] for r in rows if r[1] is not None and r[2]]
+    return max((p.tw(t, p.font("bold", size)) for t in plain), default=0)
+
+
+def _pick_common(p: Pen, options, width: float, high: int, low: int):
+    """One font size for every line: the largest at which each row has an option
+    that fits. Returns ``[(text, font)]`` in row order."""
+    for size in range(high, low - 1, -1):
+        font = p.font("bold", size)
+        chosen = []
+        for opts in options:
+            fit = next((o for o in opts if p.tw(o, font) <= width), None)
+            if fit is None:
+                break
+            chosen.append((fit, font))
+        else:
+            return chosen
+    return [p.pick(opts, "bold", width, high, low) for opts in options]
+
+
 def render(draw, tile, view, context) -> None:
     p = Pen(draw, context.fonts)
     ix, iy, iw, ih = tile.ix, tile.iy, tile.iw, tile.ih
@@ -64,20 +87,30 @@ def render(draw, tile, view, context) -> None:
             return ("No data",)
         if not reset:
             return ("",)
-        # Never cut a time: drop "resets", then the weekday, before any clip.
-        options = [f"resets {reset}", reset, " ".join(reset.split()[-2:])]
-        return tuple(dict.fromkeys(options))
-
-    def sub_text(pct, reset) -> str:
-        return subs(pct, reset)[0]
+        # Never cut a time: drop "resets", then (on the hour) the ":00". A weekly
+        # reset keeps its weekday: without it "8:00 AM" reads as today.
+        options = [f"resets {reset}", reset]
+        if reset.endswith(":00 AM") or reset.endswith(":00 PM"):
+            options.append(reset.replace(":00", "", 1))
+        return tuple(options)
 
     if hz and iw >= 700:
         half = iw / 2
-        for i, (lab, pct, reset) in enumerate(rows):
+        r = min(ih * 0.92, half * 0.5 - 6)
+        if ih > 150:  # the 776x300 slot: leave room for the text
+            r = min(r, (half - 225) / 2)
+        # Leave room for the plainest reset line ("Thu 8:30 AM") at a readable
+        # size, so both gauges read at one size and the weekday stays.
+        r = min(r, (half - 42 - _need(p, rows, 18 if ih <= 150 else 20)) / 2)
+        picks = _pick_common(
+            p,
+            [subs(pct, reset) for _, pct, reset in rows],
+            half - 2 * r - 42,
+            22 if ih > 150 else 20,
+            14,
+        )
+        for i, (lab, pct, _reset_text) in enumerate(rows):
             x0 = ix + i * half
-            r = min(ih * 0.92, half * 0.5 - 6)
-            if ih > 150:  # the 776x300 slot: leave room for the text
-                r = min(r, (half - 225) / 2)
             cx, cy = x0 + r + 6, iy + ih - 6
             seg_dial(p, cx, cy, r, max(14, r * 0.2), pct or 0, ramp(pct or 0))
             pf = p.fit(pct_text(pct), "black", r * 1.2, r * 0.42, 90)
@@ -85,16 +118,15 @@ def render(draw, tile, view, context) -> None:
             tx = x0 + 2 * r + 30
             lf = p.font("black", 30 if ih > 150 else 26)
             p.top(tx, iy + ih * 0.28, lab, lf, W)
-            text, rf = p.pick(
-                subs(pct, reset), "bold", half - 2 * r - 42, 22 if ih > 150 else 20, 14
-            )
+            text, rf = picks[i]
             p.top(tx, iy + ih * 0.28 + cap(lf.size) + 10, text, rf, W)
         return
     if not hz and ih >= 300:
         sec = ih / 2
+        need = _need(p, rows, 13)  # narrow the dial so "Thu 8:00 AM" fits at 13 px
         for i, (lab, pct, reset) in enumerate(rows):
             y0 = iy + i * sec
-            r = min(sec - 40, iw * 0.36)
+            r = min(sec - 40, iw * 0.36, (iw - 24 - need) / 2)
             cx, cy = ix + r + 6, y0 + sec - 30
             seg_dial(p, cx, cy, r, max(14, r * 0.2), pct or 0, ramp(pct or 0))
             pf = p.fit(pct_text(pct), "black", r * 1.2, r * 0.42, 90)
