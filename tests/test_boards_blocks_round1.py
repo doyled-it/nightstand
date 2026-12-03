@@ -152,11 +152,11 @@ def test_the_stale_body_reads_24_hour(monkeypatch):
     v = view("garage", slot, now=now, as_of=now - timedelta(hours=3))
     drawn = spy(monkeypatch)
     render_slot(slot, "garage", {}, v, now, tz=LA)
-    assert "since 17:43" in drawn
+    assert "Garage: no data since 17:43" in drawn
     drawn.clear()
     early = view("garage", slot, now=NOW, as_of=NOW - timedelta(hours=3))
     render_slot(slot, "garage", {}, early, NOW, tz=LA)
-    assert "since 06:43" in drawn
+    assert "Garage: no data since 06:43" in drawn
 
 
 def test_large_tall_calendars_list_six_events():

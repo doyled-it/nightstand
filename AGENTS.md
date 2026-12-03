@@ -307,9 +307,13 @@ value, and a slot redraws only when its value changes:
 | marker | the health marker appears or clears: a pseudo slot with its own corner box, so the mirror never diverges from the panel |
 
 A stale block (`now - as_of > stale_after_s`, `as_of` missing, or `data` null; the
-forecast after two hours without a fetch) has the value `("stale", minute of the last
-good data)`, or `("stale", None)` when `data` is null (the envelope's moving `as_of`
-never counts), so going stale and coming back each count as a change. Every reducer
+forecast after two hours without a fetch) keeps its last value: its shown value is
+`("stale", minute of the last good data, the live value of that data)`, so the wrapped
+value is the same reduced, bucketed value the live block would have. When `data` is
+null there is nothing to keep and the value is `("stale", None)` (the envelope's
+moving `as_of` never counts). Going stale and coming back each count as a change, and
+a stale block redraws again only when the wrapped value or the minute changes.
+A printer the hub reports offline keeps `data`, so it stays a live tile ("Offline"). Every reducer
 is total: numbers must be finite and under 1e9, a bad calendar id is dropped, and a
 reducer that raises reads as stale. The Claude block is pinned with the hub and the
 Mac feed: `blocks.claude.data = {"limits": [{"id": "five_hour" | "weekly", "label":
@@ -396,10 +400,13 @@ coarse search (`RUNTIME_STEP = 4` of the 64 cells, deterministic, about 7 ms a c
 rules, outlines and state colors (lit gauge segments, mercury, red failed and
 yellow open tiles) stay solid inks. A tile never draws a color outside the six.
 
-**Stale look.** A stale block (or one whose shown value does not belong to it, or
-whose renderer raised) keeps the tile under a flat yellow band "Title: stale" with
-"No data" and "since HH:MM" (24 hour) (the minute of the last good data in the frame's zone,
-from the stale shown value only). It is never blank and never raises on null,
+**Stale look.** A stale block with a kept value draws its normal body from the wrapped
+value (the same look and renderer as a live tile, so the body equals the live tile
+pixel for pixel) under a flat yellow strip "Title: no data since HH:MM" (padded 24 hour,
+the minute of the last good data in the frame's zone, from the stale shown value only).
+A block with no data (null `data`, a shown value that does not belong to it, a
+malformed wrapped value, or a renderer that raised) keeps the tile under the strip
+"Title: stale" with "No data" in the body. It is never blank and never raises on null,
 wrong-typed, NaN, huge or missing data (seeded hostile-data tests, 10,000 events).
 
 **Never drawn or logged.** Event titles and the printer job name are never

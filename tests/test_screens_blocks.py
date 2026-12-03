@@ -137,22 +137,89 @@ def test_every_block_renders_only_the_six_colors(block, size):
     assert colors(tile(block, size)) <= SIX
 
 
+def _null_view(block):
+    return BlockView(block, {}, None, ("stale", None), True)
+
+
+def _strip_bottom(slot) -> int:
+    """First row below the header strip and the rule under it."""
+    return (28 if slot.h >= 140 else 24) + 4
+
+
 @pytest.mark.parametrize(("block", "size"), CASES)
-def test_a_stale_block_draws_the_yellow_strip_and_no_data(
+def test_a_stale_block_keeps_its_value_under_the_yellow_strip(
     block, size, monkeypatch, assert_golden
 ):
     drawn = spy(monkeypatch)
     slot = SLOT_CASES[size]
     old = NOW - timedelta(hours=3)
     img = tile(block, size, as_of=old)
-    assert "No data" in drawn
-    assert "since 06:43" in drawn  # 09:43 minus three hours, in the frame's zone
-    assert f"{_title(block)}: stale" in drawn
+    # the strip carries the title and the padded 24 hour time of the last data
+    assert f"{_title(block)}: no data since 06:43" in drawn
+    assert "No data" not in drawn
     band = img.crop((slot.w - 40, 3, slot.w - 20, 5))  # above the label
     assert colors(band) == {PURE["yellow"]}
     assert colors(img) <= SIX
+    # one source of truth: the body is the live tile's body, pixel for pixel
+    live = tile(block, size)
+    below = (0, _strip_bottom(slot), slot.w, slot.h)
+    assert ImageChops.difference(
+        img.crop(below).convert("RGB"), live.crop(below).convert("RGB")
+    ).getbbox() is None
+    # and it is not the null-data look
+    nothing = render_slot(slot, block, {}, _null_view(block), NOW, tz=LA).crop(slot.box)
+    assert ImageChops.difference(img.convert("RGB"), nothing.convert("RGB")).getbbox()
     if size in ("large-456", "small-200x144"):
         check_golden(assert_golden, img, f"block_{block}_{size}_stale.png")
+
+
+@pytest.mark.parametrize("block", BLOCK_NAMES)
+def test_a_stale_block_with_null_data_still_says_no_data(block, monkeypatch):
+    drawn = spy(monkeypatch)
+    slot = SLOT_CASES[sizes_for(block)[0]]
+    img = render_slot(slot, block, {}, _null_view(block), NOW, tz=LA).crop(slot.box)
+    assert "No data" in drawn and f"{_title(block)}: stale" in drawn
+    assert colors(img.crop((slot.w - 40, 3, slot.w - 20, 5))) == {PURE["yellow"]}
+
+
+@pytest.mark.parametrize("block", BLOCK_NAMES)
+def test_equal_stale_values_draw_equal_pixels(block):
+    size = sizes_for(block)[0]
+    slot = SLOT_CASES[size]
+    old = NOW - timedelta(hours=3)
+    a = tile(block, size, as_of=old)
+    # same minute of last data: pixels equal
+    b = tile(block, size, as_of=old + timedelta(seconds=5))
+    assert ImageChops.difference(a.convert("RGB"), b.convert("RGB")).getbbox() is None
+    # a different minute changes the strip only
+    c = tile(block, size, as_of=old - timedelta(minutes=7))
+    diff = ImageChops.difference(a.convert("RGB"), c.convert("RGB")).getbbox()
+    assert diff is not None and diff[3] <= _strip_bottom(slot)
+
+
+def test_a_changed_wrapped_value_changes_the_stale_tile_only_in_the_body():
+    slot = SLOT_CASES[sizes_for("garage")[0]]
+    old = NOW - timedelta(hours=3)
+    closed = tile("garage", sizes_for("garage")[0], as_of=old)
+    opened = tile(
+        "garage",
+        sizes_for("garage")[0],
+        as_of=old,
+        data=doc_for("garage", NOW, state="open"),
+    )
+    diff = ImageChops.difference(closed.convert("RGB"), opened.convert("RGB"))
+    assert diff.getbbox() is not None
+    assert diff.crop((0, 0, slot.w, 28)).getbbox() is None
+
+
+@pytest.mark.parametrize("block", BLOCK_NAMES)
+def test_a_malformed_wrapped_value_falls_back_to_no_data(block):
+    slot = SLOT_CASES[sizes_for(block)[0]]
+    rng = random.Random(f"wrapped-{block}")
+    for junk in (None, "x", 5, (), ("other",), (block,), (block, _junk(rng))):
+        v = BlockView(block, {}, None, ("stale", "2026-11-30T14:40Z", junk), True)
+        img = render_slot(slot, block, {}, v, NOW, tz=LA).crop(slot.box)
+        assert colors(img) <= SIX and PURE["yellow"] in colors(img)
 
 
 def _title(block):

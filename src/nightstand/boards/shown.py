@@ -4,8 +4,11 @@ Each reducer maps a block's data (and its staleness) to a small hashable value.
 The redraw planner compares the value drawn with the new one, so a block redraws
 only when this value differs. The reducers are pure.
 
-A stale block's value is ``("stale", as_of minute)``: a source going stale, or
-coming back, is a change, and a block that stays stale does not change again.
+A stale block keeps its last value: ``("stale", as_of minute, live value)``, the
+live value being the one the block would show from its last data. With no data
+there is nothing to keep and the value is ``("stale", None)``. A source going
+stale, or coming back, is a change, and a stale block changes again only when
+the kept value or the minute does.
 
 Event titles are private. The calendar reducer hashes them (SHA-256, truncated)
 into its key, and nothing here logs a value.
@@ -105,23 +108,38 @@ def _shown_value(block, options, doc, now, tz, rect_size, forecast, forecast_at)
         return ("time", floored.date().isoformat(), floored.hour, floored.minute)
     if block == "weather":
         return _weather(now, forecast, forecast_at)
-    if doc is None or doc.is_stale(now):
-        return stale_value(doc.as_of if doc is not None and doc.data else None)
+    if doc is None or doc.data is None:
+        return stale_value(None)
     reducer = _REDUCERS.get(block)
     if reducer is None:
         return ("unknown", block)
+    if not doc.is_stale(now):
+        return _reduce(block, reducer, doc.data, options, now, rect_size, tz)
+    try:
+        kept = _reduce(block, reducer, doc.data, options, now, rect_size, tz)
+    except Exception:  # odd last data keeps nothing; never log it
+        return stale_value(None)
+    return stale_value(doc.as_of, kept)
+
+
+def _reduce(block, reducer, data, options, now, rect_size, tz) -> ShownValue:
     if block == "calendar":
-        return _calendar(doc.data, options, now, rect_size, tz)
-    return reducer(doc.data, options, now, rect_size)
+        return _calendar(data, options, now, rect_size, tz)
+    return reducer(data, options, now, rect_size)
 
 
-def stale_value(as_of: datetime | None) -> ShownValue:
-    """``("stale", minute of the last good data)``, or ``("stale", None)``.
+def stale_value(
+    as_of: datetime | None, kept: ShownValue | None = None
+) -> ShownValue:
+    """``("stale", minute of the last good data, kept value)``, or ``("stale", None)``.
 
-    A block with no data has no last good minute: its envelope's ``as_of`` may
-    move every minute (keepalives) and must not redraw the tile.
+    ``kept`` is the live value of the last good data. A block with no data has
+    no last good minute and nothing to keep: its envelope's ``as_of`` may move
+    every minute (keepalives) and must not redraw the tile.
     """
-    return ("stale", _minute(as_of))
+    if kept is None:
+        return ("stale", _minute(as_of) if as_of is not None else None)
+    return ("stale", _minute(as_of), kept)
 
 
 def _minute(stamp: datetime | None) -> str | None:
@@ -138,15 +156,16 @@ def _weather(
 ) -> ShownValue:
     if forecast is None or forecast_at is None:
         return stale_value(None)
-    if now - forecast_at > WEATHER_STALE_AFTER:
-        return stale_value(forecast_at)
-    return (
+    live = (
         "weather",
         forecast.now_temp,
         forecast.description,
         forecast.high,
         forecast.low,
     )
+    if now - forecast_at > WEATHER_STALE_AFTER:
+        return stale_value(forecast_at, live)
+    return live
 
 
 # --- calendar -----------------------------------------------------------------

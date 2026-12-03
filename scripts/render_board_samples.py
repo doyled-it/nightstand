@@ -13,7 +13,9 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "tests"))
 
-from blocksamples import LA, NOW, full_board  # noqa: E402
+from datetime import timedelta  # noqa: E402
+
+from blocksamples import LA, NOW, full_board, view  # noqa: E402
 from nightstand.palette import simulate_panel  # noqa: E402
 from nightstand.screens.board import render_board  # noqa: E402
 
@@ -37,8 +39,28 @@ BOARDS = {
 }
 
 
+def stale_board():
+    """The one-big-four board with the printer and Claude tiles gone stale: the
+    last values stay under the yellow strip."""
+    from blocksamples import SLOTS, board_of
+
+    blocks = ["calendar", "time", "weather", "printer", "claude"]
+    board = board_of("one-big-four", blocks)
+    old = NOW - timedelta(minutes=31)
+    views = [
+        view(b, s, as_of=old if b in ("printer", "claude") else None)
+        for b, s in zip(blocks, SLOTS["one-big-four"], strict=True)
+    ]
+    return board, views
+
+
 def main(out: Path) -> None:
     out.mkdir(parents=True, exist_ok=True)
+    board, views = stale_board()
+    image = render_board(board, "one-big-four", views, NOW, tz=LA)
+    image.save(out / "stale.png")
+    simulate_panel(image).save(out / "stale-panel.png")
+    print(out / "stale.png")
     for name, (layout, blocks) in BOARDS.items():
         board, views = full_board(layout, blocks)
         image = render_board(board, layout, views, NOW, tz=LA)

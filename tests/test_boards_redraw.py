@@ -220,6 +220,25 @@ def test_a_block_going_stale_redraws_its_tile_and_returning_redraws_again():
     assert plan(minutes(20), vals(), prev=after, last_push=minutes(10))[0] == "region"
 
 
+def test_going_stale_with_a_kept_value_is_one_push_then_value_changes_redraw():
+    live = vals(v2=("garage", "closed"))
+    kept = vals(v2=("stale", "2026-11-30T08:55Z", ("garage", "closed")))
+    # live to stale-with-data: one region push
+    assert plan(minutes(10), kept, prev=drawn(values=live))[0] == "region"
+    after = redraw.after_push(
+        drawn(values=live), KEY, LAYOUT, kept, minutes(10), "region"
+    )
+    # steady while stale
+    assert plan(minutes(30), kept, prev=after, last_push=minutes(10)) == ("none",)
+    # the kept value changing while stale redraws, and so does a new as_of minute
+    moved = vals(v2=("stale", "2026-11-30T08:55Z", ("garage", "open")))
+    assert plan(minutes(30), moved, prev=after, last_push=minutes(10))[0] == "region"
+    later = vals(v2=("stale", "2026-11-30T08:56Z", ("garage", "closed")))
+    assert plan(minutes(30), later, prev=after, last_push=minutes(10))[0] == "region"
+    # back to live redraws
+    assert plan(minutes(30), live, prev=after, last_push=minutes(10))[0] == "region"
+
+
 # --- urgent slots -------------------------------------------------------------
 
 

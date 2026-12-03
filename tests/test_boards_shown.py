@@ -8,6 +8,8 @@ from zoneinfo import ZoneInfo
 
 import pytest
 
+from blocksamples import doc_for
+from blocksamples import forecast as make_forecast
 from nightstand.boards import shown
 from nightstand.sources.boarddata import BlockDoc
 from nightstand.sources.weather import Forecast
@@ -282,6 +284,84 @@ def test_a_stale_block_is_stale_with_its_as_of_minute():
     assert v[0] == "stale" and v[1] == (NOW - timedelta(seconds=1000)).astimezone(
         UTC
     ).strftime("%Y-%m-%dT%H:%MZ")
+
+
+# A stale block keeps its last value: ("stale", as_of minute, the live value).
+KEPT = [
+    (b, doc_for(b, NOW), rect)
+    for b, rect in (
+        ("calendar", (456, 456)),
+        ("garage", (200, 144)),
+        ("litter", (200, 144)),
+        ("printer", (200, 144)),
+        ("printer", (456, 456)),
+        ("claude", (200, 144)),
+        ("temp", (200, 144)),
+    )
+]
+
+
+@pytest.mark.parametrize(("block", "data", "rect"), KEPT)
+def test_stale_with_data_wraps_the_live_value(block, data, rect):
+    live = value(block, doc(data, age_s=30), rect=rect)
+    old = doc(data, age_s=3 * 3600)
+    stale = value(block, old, rect=rect)
+    assert live[0] == block
+    assert stale == ("stale", shown._minute(old.as_of), live)
+    # null data: nothing to keep
+    nothing = BlockDoc(as_of=old.as_of, stale_after_s=600, data=None)
+    assert value(block, nothing, rect=rect) == ("stale", None)
+    # and back to live is a change
+    assert value(block, doc(data, age_s=0), rect=rect) != stale
+    assert hash(stale) is not None
+
+
+@pytest.mark.parametrize(("block", "data", "rect"), KEPT)
+def test_stale_value_changes_only_with_the_wrapped_value_or_the_minute(
+    block, data, rect
+):
+    old = doc(data, age_s=3 * 3600)
+    base = value(block, old, rect=rect)
+    # time passing while stale does not move it (calendar excepted: its own clock)
+    if block != "calendar":
+        assert value(block, old, NOW + timedelta(minutes=7), rect=rect) == base
+    # a new last-good minute changes it
+    older = doc(data, age_s=4 * 3600)
+    assert value(block, older, rect=rect) != base
+
+
+def test_a_stale_garage_value_change_is_a_change():
+    a = value("garage", doc({"state": "closed"}, age_s=3 * 3600))
+    b = value("garage", doc({"state": "open"}, age_s=3 * 3600))
+    assert a != b and a[0] == b[0] == "stale"
+
+
+def test_the_printer_offline_with_data_keeps_its_last_state():
+    data = {"state": "printing", "percent": 34, "online": False}
+    live = value("printer", doc(data, age_s=30))
+    assert live[0] == "printer" and live[5] is False
+    stale = value("printer", doc(data, age_s=3 * 3600))
+    assert stale[0] == "stale" and stale[2][:3] == ("printer", "printing", 30)
+
+
+def test_the_claude_last_limits_are_kept():
+    data = doc_for("claude", NOW)
+    stale = value("claude", doc(data, age_s=3 * 3600))
+    assert stale[2][0] == "claude" and stale[2][1] is not None
+
+
+def test_stale_weather_keeps_the_last_forecast():
+    fc = make_forecast()
+    live = value("weather", None, forecast=fc, weather_at=NOW - timedelta(minutes=5))
+    old = NOW - timedelta(hours=3)
+    stale = value("weather", None, forecast=fc, weather_at=old)
+    assert stale == ("stale", shown._minute(old), live)
+    assert value("weather", None, forecast=None) == ("stale", None)
+
+
+def test_a_reducer_that_raises_keeps_no_value():
+    bad = doc({"events": [object()]}, age_s=3 * 3600)
+    assert value("calendar", bad)[0] == "stale"
 
 
 def test_a_value_going_stale_or_returning_is_a_change():
