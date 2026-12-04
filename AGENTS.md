@@ -490,6 +490,32 @@ Calendar times and the "Tmrw" day flag use the frame's zone: set `[location] tim
 Samples: `uv run python scripts/render_board_samples.py OUT_DIR` renders the
 boards from invented data (`tests/blocksamples.py`).
 
+## Preview entry
+
+`nightstand.preview` is the pure entry the hub pins to draw a draft board for the
+Edit board page. `render_preview(draft, board_data, forecast, now, tz)` takes the
+draft (`{"layout", "slots"}`), the decoded `board-data.json`, the decoded
+Open-Meteo response (either may be `None`), an aware `now` and a zone, and returns
+a frozen `PreviewResult(image, slots)`: the 800x480 muted-panel image
+(`simulate_panel`) and one of `"live"`, `"stale"` or `"none"` per slot. A draft that
+does not parse raises `PreviewError`. It reads no config, writes no state, makes no
+network call and reads no disk outside the package (the fonts), so the same inputs
+give the same pixels as the frame loop: both go through `boards.views.build_views`
+and `screens.board.render_board`. `forecast_url(lat, lon, tz)` is the Open-Meteo URL
+(one query, shared with `weather.fetch_forecast` through `weather.forecast_params`),
+and `render_revision()` is a SHA-256 over the `.py` and `.ttf` files named in
+`REVISION_PATHS`, so the hub's pin check can tell a render change from an unrelated
+one. `framecontrol.parse_board` is the public board validator.
+
+The hub's `snaphouse-board-preview` service installs this package as a git pin.
+The contract is `tests/fixtures/preview-contract/` (`draft.json`,
+`board-data.json`, `forecast.json`, `meta.json` with the clock and zone, and
+`expected.png`), all invented data, built by `scripts/make_preview_fixture.py`.
+snaphouse keeps a byte copy at `tests/python/fixtures/board-preview/`, and both repos
+render it with a 3 percent glyph tolerance. Rule: a PR that changes any golden image
+or the look of a board is followed by a snaphouse PR that bumps the pin and refreshes
+the fixture copy. Regenerate the fixture only after a deliberate visual change.
+
 ## External hosts (allowlist)
 
 nightstand reaches only these hosts, all keyless public APIs or the LAN hub.

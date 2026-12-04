@@ -20,7 +20,7 @@ from datetime import datetime, timedelta
 
 import httpx
 
-_FORECAST = "https://api.open-meteo.com/v1/forecast"
+FORECAST_URL = "https://api.open-meteo.com/v1/forecast"
 _TIMEOUT = 10.0
 
 # How many hourly steps the table shows, and the gap between them in hours.
@@ -103,6 +103,20 @@ class Forecast:
     uv_peak_time: datetime | None
 
 
+def forecast_params(lat: float, lon: float, tz: str | None) -> dict:
+    """The one query the forecast request carries, shared with the hub preview."""
+    return {
+        "latitude": lat,
+        "longitude": lon,
+        "current": "temperature_2m,weather_code",
+        "hourly": "temperature_2m,precipitation_probability,uv_index",
+        "daily": "temperature_2m_max,temperature_2m_min,sunrise,sunset",
+        "temperature_unit": "fahrenheit",
+        "timezone": tz or "auto",
+        "forecast_days": 1,
+    }
+
+
 def fetch_forecast(
     client: httpx.Client, lat: float, lon: float, tz: str | None
 ) -> dict:
@@ -112,18 +126,7 @@ def fetch_forecast(
     coordinates (``timezone=auto``).
     """
     response = client.get(
-        _FORECAST,
-        params={
-            "latitude": lat,
-            "longitude": lon,
-            "current": "temperature_2m,weather_code",
-            "hourly": "temperature_2m,precipitation_probability,uv_index",
-            "daily": "temperature_2m_max,temperature_2m_min,sunrise,sunset",
-            "temperature_unit": "fahrenheit",
-            "timezone": tz or "auto",
-            "forecast_days": 1,
-        },
-        timeout=_TIMEOUT,
+        FORECAST_URL, params=forecast_params(lat, lon, tz), timeout=_TIMEOUT
     )
     response.raise_for_status()
     return response.json()
