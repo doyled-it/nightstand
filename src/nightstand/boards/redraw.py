@@ -14,7 +14,13 @@ The rules, in order:
 4. A new board, a new window, hold or pin instance, a changed layout, a missing
    record, or a full refresh older than ``BOARD_FULL_REFRESH_S`` is a full
    redraw, once the gap allows.
-5. Otherwise changed slots wait for the gap and go out in one push: the bounding
+5. A Claude tile whose only change is a percent that stays inside its color band
+   (green under 70, yellow 70 to 89, red from 90) waits until
+   ``CLAUDE_MIN_MINUTES`` have passed since the last push (the ordinary gap
+   still applies on top). It rides along when
+   another tile redraws. Any other Claude change (a band crossing, a new reset
+   time, data appearing or going) is not held.
+6. Otherwise changed slots wait for the gap and go out in one push: the bounding
    box of their tiles through ``display.plan_redraw``, which becomes a full
    redraw when it covers more than half the panel.
 
@@ -41,6 +47,11 @@ logger = logging.getLogger(__name__)
 
 #: A full redraw at least this often while a board is up.
 BOARD_FULL_REFRESH_S = 3 * 3600
+
+#: A Claude tile that only moved a percent inside its color band redraws at most
+#: this often (the shown value is the exact percent, so without this a busy
+#: session would push the panel on every percent).
+CLAUDE_MIN_MINUTES = 15
 
 DRAWN_FILE = "board-drawn.json"
 
@@ -113,6 +124,23 @@ def plan_board_redraw(
     )
     if not full and not changed:
         return ("none",)
+    stamps = [t for t in (last_push, drawn.last_push if drawn else None) if t]
+    since = (now - max(stamps)) if stamps else None
+    held = [
+        i
+        for i in changed
+        if _minor_claude(drawn.values.get(i) if drawn else None, values[i])
+    ]
+    if (
+        not full
+        and not urgent
+        and not bypass_gap
+        and held
+        and len(held) == len(changed)
+        and since is not None
+        and since < timedelta(minutes=CLAUDE_MIN_MINUTES)
+    ):
+        return ("none",)
     if quiet_hold:
         return ("none",)
     if (
@@ -126,6 +154,30 @@ def plan_board_redraw(
     slots = SLOTS[layout]
     boxes = [MARKER_BOX if i == MARKER_SLOT else slots[i].box for i in changed]
     return plan_redraw(boxes, PANEL_SIZE)
+
+
+def _band(percent: object) -> int:
+    return 2 if percent >= 90 else (1 if percent >= 70 else 0)
+
+
+def _minor_claude(old: object, new: object) -> bool:
+    """True when two ``claude`` shown values differ only by percents that stay in
+    one color band (and both have data)."""
+    try:
+        if old[0] != "claude" or new[0] != "claude" or len(old) != len(new):
+            return False
+        for a, b in zip(old[1:], new[1:], strict=True):
+            if a is None and b is None:
+                continue  # a gauge with no data both times has not changed
+            if a is None or b is None or a[1] != b[1]:
+                return False
+            if not (isinstance(a[0], int) and isinstance(b[0], int)):
+                return False
+            if _band(a[0]) != _band(b[0]):
+                return False
+        return old != new
+    except (TypeError, IndexError, KeyError):
+        return False
 
 
 def after_push(

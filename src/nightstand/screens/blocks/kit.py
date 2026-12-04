@@ -39,6 +39,10 @@ class Look:
     band: RGB | None = None
     plate: bool = False
     meta: str | None = None
+    #: How the band title is drawn on a tinted band: "plain" (black text),
+    #: "outline" (white text with a solid black outline) or "chip" (white text on
+    #: a black rounded chip). The dither would make plain text muddy.
+    title: str = "plain"
 
 
 #: The AM or PM beside a time's digits is this fraction of the digit size.

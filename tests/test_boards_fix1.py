@@ -167,8 +167,8 @@ def claude(five=62, week=35, reset="2026-11-30T12:10:00-08:00", extra=()):
 
 def test_claude_reducer_follows_the_pinned_schema():
     base = value("claude", claude())
-    assert value("claude", claude(five=64)) == base  # 5 percent steps
-    assert value("claude", claude(five=65)) != base
+    assert value("claude", claude(five=63)) != base  # the exact percent
+    assert value("claude", claude(five=62)) == base
     assert value("claude", claude(week=40)) != base
     assert value("claude", claude(reset="2026-11-30T12:10:59-08:00")) == base
     assert value("claude", claude(reset="2026-11-30T12:11:00-08:00")) != base

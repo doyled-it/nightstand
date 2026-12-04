@@ -833,3 +833,51 @@ def test_a_hold_already_over_on_first_sight_is_reported_expired(tmp_path):
     doc["command"] = _show_board(6, NOON - timedelta(minutes=1))
     view = sources.art(NOON)
     assert view.board_hold is None and view.board_expired.seq == 6
+
+
+# --- Claude pacing ---------------------------------------------------------------
+
+
+def claude_doc(percent, at):
+    stamp = at.isoformat()
+    base = board_doc(at=at)
+    blocks = {
+        "claude": {
+            "as_of": stamp,
+            "stale_after_s": 600,
+            "data": {
+                "limits": [
+                    {
+                        "id": "five_hour",
+                        "percent": percent,
+                        "resets_at": "2026-11-06T20:10:00+00:00",
+                    }
+                ]
+            },
+        }
+    }
+    return parse_board_data({"version": 1, "blocks": blocks}) if base else None
+
+
+def test_a_claude_percent_inside_a_band_waits_and_logs_claude_pacing(rig, caplog):
+    rig.sources.control = control(
+        boards=[a_board(blocks=("time", "claude") + (None,) * 4)]
+    )
+    rig.sources.board_doc = claude_doc(9, NOON)
+    rig.run()
+    pushes = rig.pushes()
+    rig.sources.board_doc = claude_doc(10, minutes(6))
+    with caplog.at_level(logging.INFO):
+        assert not rig.run(minutes(6))  # past the 5 minute gap, inside the pacing
+    assert rig.pushes() == pushes
+    assert "claude pacing" in caplog.text and "redraw gap" not in caplog.text
+    assert rig.run(minutes(16))
+    assert rig.pushes() == pushes + 1
+
+
+def test_the_gap_hold_still_logs_redraw_gap(rig, caplog):
+    rig.run()
+    rig.sources.board_doc = board_doc(temp=75.0, at=minutes(1))
+    with caplog.at_level(logging.INFO):
+        assert not rig.run(minutes(1))
+    assert "redraw gap" in caplog.text and "claude pacing" not in caplog.text
