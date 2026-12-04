@@ -12,6 +12,8 @@ import io
 import json
 import shutil
 import socket
+import subprocess
+import sys
 from datetime import datetime, timedelta
 from pathlib import Path
 from zoneinfo import ZoneInfo
@@ -277,3 +279,45 @@ def test_parse_board_is_public_and_rejects_a_bad_board():
     assert framecontrol.parse_board(good) is not None
     assert framecontrol.parse_board({**good, "layout": "nope"}) is None
     assert framecontrol.parse_board("x") is None
+
+
+def test_a_non_finite_forecast_number_reads_as_no_forecast():
+    draft, data, fc, now, tz = load_fixture()
+    fc["current"]["temperature_2m"] = json.loads("1e400")
+    result = preview.render_preview(draft, data, fc, now, tz)
+    kinds = {b["block"] for b in draft["slots"] if b}
+    assert "weather" in kinds
+    weather_slot = [b and b["block"] for b in draft["slots"]].index("weather")
+    assert result.slots[weather_slot] == "stale"
+
+
+#: Loaded by importing the preview entry but with no effect on board pixels.
+IGNORED_MODULES = {
+    "nightstand/__init__.py": "package marker",
+    "nightstand/sources/__init__.py": "package marker",
+    "nightstand/models.py": "plain dataclasses, no drawing or parsing rules",
+}
+
+
+def covered(rel: str) -> bool:
+    return any(rel == p or rel.startswith(p + "/") for p in preview.REVISION_PATHS)
+
+
+def test_every_module_the_preview_loads_is_in_the_revision():
+    code = (
+        "import sys, nightstand.preview\n"
+        "print('\\n'.join(sorted(m.__file__ for n, m in sys.modules.items()\n"
+        "    if n.split('.')[0] == 'nightstand' and getattr(m, '__file__', None))))"
+    )
+    out = subprocess.run(
+        [sys.executable, "-I", "-c", code], capture_output=True, text=True, check=True
+    ).stdout.split()
+    pkg = Path(nightstand.__file__).parent
+    rels = {"nightstand/" + Path(f).relative_to(pkg).as_posix() for f in out}
+    assert "nightstand/preview.py" in rels and "nightstand/sources/weather.py" in rels
+    missing = sorted(
+        r
+        for r in rels
+        if r not in IGNORED_MODULES and not covered(r.removeprefix("nightstand/"))
+    )
+    assert not missing, f"loaded by the preview but not in REVISION_PATHS: {missing}"

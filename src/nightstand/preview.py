@@ -33,6 +33,10 @@ REVISION_PATHS: tuple[str, ...] = (
     "palette.py",
     "text.py",
     "fonts",
+    "preview.py",
+    "sources/weather.py",
+    "sources/boarddata.py",
+    "sources/framecontrol.py",
 )
 
 _ROOT = Path(__file__).resolve().parent
@@ -108,7 +112,9 @@ def _forecast(raw: object, now: datetime) -> weather.Forecast | None:
         return None
     try:
         return weather.parse_forecast(raw, now)
-    except (AttributeError, TypeError, ValueError, KeyError, IndexError):
+    except (
+        AttributeError, TypeError, ValueError, KeyError, IndexError, ArithmeticError
+    ):
         return None
 
 

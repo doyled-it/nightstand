@@ -504,8 +504,12 @@ give the same pixels as the frame loop: both go through `boards.views.build_view
 and `screens.board.render_board`. `forecast_url(lat, lon, tz)` is the Open-Meteo URL
 (one query, shared with `weather.fetch_forecast` through `weather.forecast_params`),
 and `render_revision()` is a SHA-256 over the `.py` and `.ttf` files named in
-`REVISION_PATHS`, so the hub's pin check can tell a render change from an unrelated
-one. `framecontrol.parse_board` is the public board validator.
+`REVISION_PATHS` (the screens, boards, palette, text and fonts, plus `preview.py` and
+the `sources/` modules `weather`, `boarddata` and `framecontrol` that decide what a
+tile says), so the hub's pin check can tell a render change from an unrelated one. A
+test imports the entry in a clean interpreter and fails when a loaded module is
+neither covered nor on its short ignore list, so a new render dependency must be added
+to `REVISION_PATHS`. `framecontrol.parse_board` is the public board validator.
 
 The hub's `snaphouse-board-preview` service installs this package as a git pin.
 The contract is `tests/fixtures/preview-contract/` (`draft.json`,
