@@ -24,8 +24,8 @@ into its key, and nothing here logs a value.
 |          | online changes                                                       |
 | printer  | state, percent in 10% steps, minutes left in 15 minute steps, the    |
 |          | age bucket of a finished or failed print, online, or the urgent flag |
-| claude   | a gauge (five_hour, weekly) moves a 5% step or its reset changes by  |
-|          | a minute                                                             |
+| claude   | a gauge (five_hour, weekly) moves a whole percent or its reset       |
+|          | changes by a minute (the planner paces the redraws)                  |
 | temp     | the indoor temperature (whole degrees), target or mode changes       |
 | weather  | the forecast's current temperature, description, high or low changes |
 | time     | the render time passes a quarter hour                                |
@@ -418,7 +418,7 @@ def _claude(data: dict, options, now, rect_size) -> ShownValue:
         percent = num(limit, "percent")
         if percent is None or not 0 <= percent <= 100:
             continue  # a bad percent reads as "no data" for that gauge
-        found[gauge] = (_step(percent, 5), _minute(_stamp(limit.get("resets_at"))))
+        found[gauge] = (int(round(percent)), _minute(_stamp(limit.get("resets_at"))))
     return ("claude",) + tuple(found.get(g) for g in CLAUDE_GAUGES)
 
 

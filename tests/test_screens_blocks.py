@@ -554,7 +554,7 @@ def test_the_printer_words(monkeypatch):
 def test_the_claude_percent_and_reset_times_use_the_frames_zone(monkeypatch):
     drawn = spy(monkeypatch)
     tile("claude", "large-456")
-    assert {"60%", "35%", "12:10 PM", "5 hours", "Week"} <= set(drawn)
+    assert {"62%", "35%", "12:10 PM", "5 hours", "Week"} <= set(drawn)
     drawn = spy(monkeypatch)
     tile("claude", "large-456", data={"limits": []})
     assert drawn.count("No data") == 2 and "--" in drawn
@@ -667,7 +667,8 @@ def test_claude_equal_values_equal_pixels(size):
             ]
         }
 
-    _same("claude", size, limits(62, 35), limits(64.9, 39, second=30))
+    _same("claude", size, limits(62, 35), limits(62.4, 35.3, second=30))
+    _differ("claude", size, limits(62, 35), limits(63, 35))
     _differ("claude", size, limits(62, 35), limits(70, 35))
     _differ("claude", size, limits(62, 35), limits(62, 35, 0) | {"limits": []})
 

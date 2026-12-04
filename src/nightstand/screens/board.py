@@ -371,13 +371,30 @@ def draw_tile(
         high=19 if h < 400 else 21,
         low=STRIP_FLOOR,
     )
-    draw.text(
-        (x + 13, y + band / 2 + cap_height(label_font.size) / 2 + 1),
-        label,
-        font=label_font,
-        fill=band_ink,
-        anchor="ls",
-    )
+    base = (x + 13, y + band / 2 + cap_height(label_font.size) / 2 + 1)
+    style = look.title if look.band is not None and not stale else "plain"
+    if style == "chip":
+        tw = draw.textlength(label, font=label_font)
+        pad = 7
+        top = y + 3
+        draw.rounded_rectangle(
+            [x + 13 - pad, top, x + 13 + tw + pad, y + band - 3],
+            (band - 6) // 2,
+            fill=BLACK,
+        )
+        draw.text(base, label, font=label_font, fill=WHITE, anchor="ls")
+    elif style == "outline":
+        draw.text(
+            base,
+            label,
+            font=label_font,
+            fill=WHITE,
+            anchor="ls",
+            stroke_width=2,
+            stroke_fill=BLACK,
+        )
+    else:
+        draw.text(base, label, font=label_font, fill=band_ink, anchor="ls")
     if meta:
         draw.text(
             (x + w - 13, y + band / 2 + cap_height(17) / 2 + 1),

@@ -315,7 +315,7 @@ value, and a slot redraws only when its value changes:
 | garage | the state (open, closed, opening, closing), link, obstruction or lockout changes |
 | litter | the state word, the drawer or litter level in 10% steps, drawer full, or online changes |
 | printer | the state, percent (10% steps), minutes left (15 minute steps), online, the urgent flag, or the age bucket of a finished or failed print (15 minutes up to 2 hours, then hours, then days) changes; on a slot 250 px or more tall, also a hash of the job name (a rename redraws a large tile only; the urgent flag stays the last element) |
-| claude | a gauge (`five_hour`, `weekly`) moves a 5% step or its reset time changes by a minute |
+| claude | a gauge (`five_hour`, `weekly`) moves a whole percent (exact, rounded) or its reset time changes by a minute; the planner paces these (see "Claude pacing") |
 | temp (indoor) | the whole degree, the target or the mode changes |
 | weather | the forecast's current temperature, description, high or low changes |
 | time | the render time passes a quarter hour |
@@ -362,6 +362,14 @@ forgets the board record. A missed
 `frame-control.json` read keeps using the last good boards and schedule for 15
 minutes, so a hub blip does not flip a board to art and back.
 
+**Claude pacing.** The Claude tile shows the exact percent, so its value changes
+often. The planner (`redraw._minor_claude`) holds a change that only moves a
+percent inside its color band (green under 70, yellow 70 to 89, red from 90, reset
+times unchanged, data present both times) until `CLAUDE_MIN_MINUTES` (15) have passed
+since the last push, or the frame's own gap when that is longer. The held tile rides
+along when another tile redraws. A band crossing, a new reset time, data appearing or
+going, an urgent event, a show-now and a clock that stepped back are never held.
+
 **State files** (in `paths.state`): `board-drawn.json` (the board key, layout, drawn
 shown values, last push and last full times; atomic; bad or missing means a full
 redraw next) and `region-state.json` (the `RegionPusher` counters).
@@ -395,7 +403,7 @@ approved mockup ported to PIL at the same geometry.
 | litter | cat head, state word, drawer bar, litter bar, online dot | drawer bar yellow from 90 percent or drawer full; litter bar yellow under 20; red dot and "Offline" when offline |
 | calendar (large, wide) | all-day strip, the events the slot lists (3 wide, 6 large), each with a 12 hour time and a small AM or PM ("1:30 PM", "8:15 AM"), "Tmrw" for a later local day (also on the wide slot), calendar color dot, ellipsized title | first row inverse; red "Now" chip for a running event, yellow "Soon" chip within 10 minutes; hollow dot for a stale calendar; "No events"; with no calendar linked yet (the hub sends `as_of` null and `calendars: []`) the tile is live, not stale: normal "Today" header and the body "No calendars yet", on the wide slot too |
 | printer | progress ring, state word, time left or how long ago, layers glyph | printing blue, paused yellow, finished green check, failed a red tile, idle empty ring, offline ("Offline", "No link") |
-| claude | orange frame around a black plate, two gauges (5 hours, Week) with percent used and reset time | green under 70, yellow from 70, red from 90; "No data" per gauge; dials in large and wide, bars in small |
+| claude | Claude orange header band (title on a flat black chip) over a white body, two gauges (5 hours, Week) with percent used and reset time | green under 70, yellow from 70, red from 90; "No data" per gauge; dials in large and wide, bars in small |
 
 A renderer reads only its shown value (`boards/shown.py`) and the stale flag, so
 two documents with equal shown values draw identical pixels (a test per block).

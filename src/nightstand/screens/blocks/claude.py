@@ -1,9 +1,10 @@
-"""The Claude Code block: two usage gauges on a black plate in an orange frame.
+"""The Claude Code block: two usage gauges under a Claude orange header band.
 
 Reads the shown value ``("claude", five_hour, weekly)`` where each gauge is
-``(percent in 5 percent steps, reset minute)`` or ``None`` ("No data"). The frame
-is the Claude orange (dithered); the plate is black so every text is white on a
-flat ink. Gauge ramp: green under 70 percent used, yellow from 70, red from 90.
+``(exact percent, reset minute)`` or ``None`` ("No data"). The band is the Claude
+orange (dithered), its title a flat black chip so it never sits on the dither
+as text; the body is the white paper, so every text is black on a flat ink.
+Gauge ramp: green under 70 percent used, yellow from 70, red from 90.
 """
 
 from __future__ import annotations
@@ -11,7 +12,7 @@ from __future__ import annotations
 from datetime import UTC, datetime
 
 from nightstand.screens.blocks.common import field, whole, wide
-from nightstand.screens.blocks.kit import Look, Pen, W, cap, ramp, seg_bar, seg_dial
+from nightstand.screens.blocks.kit import K, Look, Pen, W, cap, ramp, seg_bar, seg_dial
 from nightstand.screens.blocks.tints import T
 from nightstand.text import clock12
 
@@ -19,8 +20,12 @@ LABELS = ("5 hours", "Week")
 _DAYS = ("Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun")
 
 
+#: How the band title is drawn (see ``Look.title``).
+TITLE_STYLE = "chip"
+
+
 def look(view, slot, context) -> Look:
-    return Look(body=T("claude"), plate=True)
+    return Look(body=W, band=T("claude"), title=TITLE_STYLE)
 
 
 def _reset(stamp, weekly: bool, tz) -> str | None:
@@ -114,12 +119,12 @@ def render(draw, tile, view, context) -> None:
             cx, cy = x0 + r + 6, iy + ih - 6
             seg_dial(p, cx, cy, r, max(14, r * 0.2), pct or 0, ramp(pct or 0))
             pf = p.fit(pct_text(pct), "black", r * 1.2, r * 0.42, 90)
-            p.top(cx, cy - cap(pf.size) - 2, pct_text(pct), pf, W, "m")
+            p.top(cx, cy - cap(pf.size) - 2, pct_text(pct), pf, K, "m")
             tx = x0 + 2 * r + 30
             lf = p.font("black", 30 if ih > 150 else 26)
-            p.top(tx, iy + ih * 0.28, lab, lf, W)
+            p.top(tx, iy + ih * 0.28, lab, lf, K)
             text, rf = picks[i]
-            p.top(tx, iy + ih * 0.28 + cap(lf.size) + 10, text, rf, W)
+            p.top(tx, iy + ih * 0.28 + cap(lf.size) + 10, text, rf, K)
         return
     if not hz and ih >= 300:
         sec = ih / 2
@@ -130,16 +135,16 @@ def render(draw, tile, view, context) -> None:
             cx, cy = ix + r + 6, y0 + sec - 30
             seg_dial(p, cx, cy, r, max(14, r * 0.2), pct or 0, ramp(pct or 0))
             pf = p.fit(pct_text(pct), "black", r * 1.2, r * 0.42, 90)
-            p.top(cx, cy - cap(pf.size) - 2, pct_text(pct), pf, W, "m")
+            p.top(cx, cy - cap(pf.size) - 2, pct_text(pct), pf, K, "m")
             tx = ix + 2 * r + 24
             avail = ix + iw - tx
             lf = p.fit(lab, "black", avail, 30, 32, 16)
-            p.top(tx, cy - r * 0.62, lab, lf, W)
+            p.top(tx, cy - r * 0.62, lab, lf, K)
             text, rf = p.pick(subs(pct, reset), "bold", avail, 22, 13)
-            p.top(tx, cy - r * 0.62 + cap(lf.size) + 10, p.clip(text, rf, avail), rf, W)
+            p.top(tx, cy - r * 0.62 + cap(lf.size) + 10, p.clip(text, rf, avail), rf, K)
         return
 
-    off = T("dial_off")
+    off = T("bar_bg")
 
     def meter(x, y, w, lab, pct, reset, scale, vertical) -> float:
         col = ramp(pct or 0)
@@ -150,21 +155,21 @@ def render(draw, tile, view, context) -> None:
             pf = p.font("black", int(28 * scale))
             rf = p.font("bold", int(15 * scale))
             text = text if p.tw(text, rf) <= w else options[-1]
-            p.top(x, y + cap(pf.size) - cap(lf.size), lab, lf, W)
-            p.top(x + w, y, pct_text(pct), pf, W, "r")
+            p.top(x, y + cap(pf.size) - cap(lf.size), lab, lf, K)
+            p.top(x + w, y, pct_text(pct), pf, K, "r")
             by = y + cap(pf.size) + int(6 * scale)
-            seg_bar(p, x, by, w, int(10 * scale), pct or 0, col, 20, off, off=off)
-            p.top(x, by + int(10 * scale) + int(7 * scale), p.clip(text, rf, w), rf, W)
+            seg_bar(p, x, by, w, int(10 * scale), pct or 0, col, 20, K, off=off)
+            p.top(x, by + int(10 * scale) + int(7 * scale), p.clip(text, rf, w), rf, K)
             return by + int(10 * scale) + int(7 * scale) + cap(rf.size) - y
         pf = p.font("black", 26)
-        p.top(x, y, pct_text(pct), pf, W)
+        p.top(x, y, pct_text(pct), pf, K)
         tx = x + 66
         lf = p.font("bold", 16)
         text, rf = p.pick(options, "bold", x + w - tx, 14, 12)
-        p.top(tx, y - 1, lab, lf, W)
-        p.top(tx, y + cap(16) + 5, p.clip(text, rf, x + w - tx), rf, W)
+        p.top(tx, y - 1, lab, lf, K)
+        p.top(tx, y + cap(16) + 5, p.clip(text, rf, x + w - tx), rf, K)
         by = y + cap(26) + 12
-        seg_bar(p, x, by, w, 8, pct or 0, col, 20, off, off=off)
+        seg_bar(p, x, by, w, 8, pct or 0, col, 20, K, off=off)
         return by + 8 - y
 
     if hz:  # small row: two columns
