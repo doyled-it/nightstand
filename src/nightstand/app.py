@@ -1203,7 +1203,12 @@ def _run_board(
     if plan[0] == "none":
         work = plan_board_redraw(**common, bypass_gap=True)[0] != "none"
         if work:
-            reason = "quiet hours" if quiet_hold else "redraw gap"
+            if quiet_hold:
+                reason = "quiet hours"
+            elif plan_board_redraw(**{**common, "gap_minutes": 0})[0] == "none":
+                reason = "claude pacing"
+            else:
+                reason = "redraw gap"
             _log_held(state, reason, "board", board.id)
             if forced:
                 state.force_key = key

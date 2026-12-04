@@ -366,7 +366,7 @@ minutes, so a hub blip does not flip a board to art and back.
 often. The planner (`redraw._minor_claude`) holds a change that only moves a
 percent inside its color band (green under 70, yellow 70 to 89, red from 90, reset
 times unchanged, data present both times) until `CLAUDE_MIN_MINUTES` (15) have passed
-since the last push, or the frame's own gap when that is longer. The held tile rides
+since the last push (the frame's own gap still applies on top). The held tile rides
 along when another tile redraws. A band crossing, a new reset time, data appearing or
 going, an urgent event, a show-now and a clock that stepped back are never held.
 

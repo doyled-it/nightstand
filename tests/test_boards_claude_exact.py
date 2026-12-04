@@ -7,6 +7,7 @@ from datetime import UTC, datetime, timedelta
 from blocksamples import LA, NOW, doc_for, view
 from nightstand.boards import layouts
 from nightstand.boards.redraw import (
+    BOARD_FULL_REFRESH_S,
     CLAUDE_MIN_MINUTES,
     BoardDrawn,
     plan_board_redraw,
@@ -84,12 +85,26 @@ def vals(claude):
     return {0: ("calendar", "a"), 1: ("time", 9, 0), 6: claude}
 
 
-def plan(now, new_claude, old_claude, *, gap=5, last=T0, other=None):
+def plan(
+    now,
+    new_claude,
+    old_claude,
+    *,
+    gap=5,
+    last=T0,
+    other=None,
+    last_full=None,
+    **flags,
+):
     new = vals(new_claude)
     if other:
         new[0] = other
     drawn = BoardDrawn(
-        key=KEY, layout="dense", values=vals(old_claude), last_push=last, last_full=last
+        key=KEY,
+        layout="dense",
+        values=vals(old_claude),
+        last_push=last,
+        last_full=last_full or last,
     )
     return plan_board_redraw(
         key=KEY,
@@ -99,6 +114,7 @@ def plan(now, new_claude, old_claude, *, gap=5, last=T0, other=None):
         now=now,
         gap_minutes=gap,
         last_push=last,
+        **flags,
     )
 
 
@@ -141,5 +157,29 @@ def test_a_held_change_rides_along_with_another_tile():
         assert box[2] >= claude_box[2] and box[3] >= claude_box[3]
 
 
-def test_the_larger_gap_wins_over_the_interval():
+def test_the_frames_gap_still_holds_a_change_past_the_interval():
+    # The ordinary gap check (not the interval) is what keeps a 30 minute gap.
     assert plan(at(20), c(10), c(9), gap=30) == ("none",)
+
+
+def test_an_urgent_event_is_not_held():
+    assert plan(at(6), c(10), c(9), urgent=True)[0] == "region"
+
+
+def test_a_show_now_bypass_is_not_held():
+    assert plan(at(6), c(10), c(9), bypass_gap=True)[0] == "region"
+
+
+def test_a_full_refresh_due_is_not_held():
+    old = T0 - timedelta(seconds=BOARD_FULL_REFRESH_S + 60)
+    assert plan(at(6), c(10), c(9), last_full=old) == ("full",)
+
+
+def test_a_last_push_in_the_future_is_not_held():
+    assert plan(at(6), c(10), c(9), last=at(10)) == ("full",)
+
+
+def test_a_gauge_with_no_data_both_times_does_not_stop_the_hold():
+    assert plan(at(6), ("claude", (10, RESET), None), ("claude", (9, RESET), None)) == (
+        "none",
+    )

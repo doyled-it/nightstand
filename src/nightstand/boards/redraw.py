@@ -16,7 +16,8 @@ The rules, in order:
    redraw, once the gap allows.
 5. A Claude tile whose only change is a percent that stays inside its color band
    (green under 70, yellow 70 to 89, red from 90) waits until
-   ``CLAUDE_MIN_MINUTES`` have passed since the last push. It rides along when
+   ``CLAUDE_MIN_MINUTES`` have passed since the last push (the ordinary gap
+   still applies on top). It rides along when
    another tile redraws. Any other Claude change (a band crossing, a new reset
    time, data appearing or going) is not held.
 6. Otherwise changed slots wait for the gap and go out in one push: the bounding
@@ -137,8 +138,7 @@ def plan_board_redraw(
         and held
         and len(held) == len(changed)
         and since is not None
-        and since < timedelta(minutes=max(CLAUDE_MIN_MINUTES, gap_minutes))
-        and since >= timedelta(0)
+        and since < timedelta(minutes=CLAUDE_MIN_MINUTES)
     ):
         return ("none",)
     if quiet_hold:
@@ -167,6 +167,8 @@ def _minor_claude(old: object, new: object) -> bool:
         if old[0] != "claude" or new[0] != "claude" or len(old) != len(new):
             return False
         for a, b in zip(old[1:], new[1:], strict=True):
+            if a is None and b is None:
+                continue  # a gauge with no data both times has not changed
             if a is None or b is None or a[1] != b[1]:
                 return False
             if not (isinstance(a[0], int) and isinstance(b[0], int)):
