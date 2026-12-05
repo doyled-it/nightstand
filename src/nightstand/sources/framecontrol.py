@@ -415,13 +415,14 @@ def _boards(value: object) -> tuple[Board, ...]:
         return ()
     boards = []
     for raw in value:
-        board = _board(raw)
+        board = parse_board(raw)
         if board is not None:
             boards.append(board)
     return tuple(boards[: LIMITS["boards_max"]])
 
 
-def _board(raw: object) -> Board | None:
+def parse_board(raw: object) -> Board | None:
+    """One board from its JSON form, or ``None`` when it does not validate."""
     if not isinstance(raw, dict):
         return None
     board_id, name, layout = raw.get("id"), raw.get("name"), raw.get("layout")

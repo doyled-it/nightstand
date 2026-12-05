@@ -32,7 +32,6 @@ from PIL import Image
 from nightstand import rules
 from nightstand.art import ArtLibrary, load_piece_image
 from nightstand.boards import shown
-from nightstand.boards.layouts import SLOTS
 from nightstand.boards.redraw import (
     DRAWN_FILE as BOARD_DRAWN_FILE,
 )
@@ -43,6 +42,7 @@ from nightstand.boards.redraw import (
     plan_board_redraw,
 )
 from nightstand.boards.spec import LIMITS
+from nightstand.boards.views import build_views
 from nightstand.config import Config, Location
 from nightstand.crops import CROPS_FILE, DRAWN_FILE, load_drawn, save_drawn
 from nightstand.display import Display, InkyDisplay, RegionPusher
@@ -55,7 +55,7 @@ from nightstand.screens import board as board_screen
 from nightstand.screens import game as game_screen
 from nightstand.screens import marker, placeholder, split, weather
 from nightstand.screens import now_playing as now_playing_screen
-from nightstand.sources import artcontrol, boarddata, framecontrol, hubnowplaying, mlb
+from nightstand.sources import artcontrol, framecontrol, hubnowplaying, mlb
 from nightstand.sources import health as health_source
 from nightstand.sources import weather as weather_source
 from nightstand.sources.boarddata import BoardData, BoardDataPoller
@@ -1096,45 +1096,28 @@ def _board_views(
 ) -> tuple[dict[int, tuple], list[board_screen.BlockView | None], set[str]]:
     """The shown value and render view of every filled slot, the marker's value,
     and the urgent events between ``previous`` (what is drawn) and now."""
+    built, views = build_views(board, now, tz, board_data, forecast, forecast_at)
     values: dict[int, tuple] = {shown.MARKER_SLOT: ("marker", bool(health.problems))}
-    views: list[board_screen.BlockView | None] = []
+    values.update(built)
     events: set[str] = set()
-    for index, slot in enumerate(SLOTS[board.layout]):
-        filled = board.slots[index]
-        if filled is None:
-            views.append(None)
-            continue
-        doc = boarddata.block_for(board_data, filled.block)
-        value = shown.shown_value(
-            filled.block,
-            filled.options,
-            doc,
-            now,
-            tz=tz,
-            rect_size=(slot.w, slot.h),
-            forecast=forecast,
-            forecast_at=forecast_at,
-        )
-        values[index] = value
-        if previous is not None and doc is not None:
-            event = shown.urgent_event(
-                filled.block, previous.get(index), value, doc.data, doc.as_of
-            )
-            if event is not None:
-                events.add(event)
-        if previous is not None and filled.block == "weather":
-            if shown.weather_event(previous.get(index), value):
-                events.add("weather")
-        views.append(
-            board_screen.BlockView(
-                filled.block,
-                filled.options,
-                doc,
-                value,
-                value[0] == "stale",
-                forecast if filled.block == "weather" else None,
-            )
-        )
+    if previous is not None:
+        for index, view in enumerate(views):
+            if view is None:
+                continue
+            value = built[index]
+            if view.doc is not None:
+                event = shown.urgent_event(
+                    view.block,
+                    previous.get(index),
+                    value,
+                    view.doc.data,
+                    view.doc.as_of,
+                )
+                if event is not None:
+                    events.add(event)
+            if view.block == "weather":
+                if shown.weather_event(previous.get(index), value):
+                    events.add("weather")
     return values, views, events
 
 
