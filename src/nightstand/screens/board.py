@@ -32,7 +32,6 @@ always renders.
 from __future__ import annotations
 
 import logging
-import math
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, tzinfo
@@ -374,26 +373,11 @@ def draw_tile(
     )
     base = (x + 13, y + band / 2 + cap_height(label_font.size) / 2 + 1)
     style = look.title if look.band is not None and not stale else "plain"
-    if style == "chip":
-        # The chip stays below the band's top rows (the structure guard treats y 3
-        # and 4 as pure fill) and its width snaps to 8 px, so a sub-pixel text
-        # advance that differs between machines does not move its edge.
-        pad = 7
-        right = (
-            x
-            + 13
-            + math.ceil((draw.textlength(label, font=label_font) + 2 * pad) / 8) * 8
-            - pad
-        )
-        draw.rounded_rectangle(
-            [x + 13 - pad, y + 5, right, y + band - 2],
-            (band - 7) // 2,
-            fill=BLACK,
-        )
-        draw.text(base, label, font=label_font, fill=WHITE, anchor="ls")
-    elif style == "outline":
+    if style == "outline":
+        # One pixel lower than plain text so the 2 px stroke stays below the band's
+        # top rows, which the structure guard holds exact across machines.
         draw.text(
-            base,
+            (base[0], base[1] + 1),
             label,
             font=label_font,
             fill=WHITE,

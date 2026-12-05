@@ -317,7 +317,7 @@ value, and a slot redraws only when its value changes:
 | printer | the state, percent (10% steps), minutes left (15 minute steps), online, the urgent flag, or the age bucket of a finished or failed print (15 minutes up to 2 hours, then hours, then days) changes; on a slot 250 px or more tall, also a hash of the job name (a rename redraws a large tile only; the urgent flag stays the last element) |
 | claude | a gauge (`five_hour`, `weekly`) moves a whole percent (exact, rounded) or its reset time changes by a minute; the planner paces these (see "Claude pacing") |
 | temp (indoor) | the whole degree, the target or the mode changes |
-| weather | the forecast's current temperature, description, high or low changes |
+| weather | the forecast's current temperature, description, high or low changes, or the sky passes sunset or sunrise (a night flag from the forecast's own `daily` sunrise and sunset, so the one request is unchanged) |
 | time | the render time passes a quarter hour |
 | marker | the health marker appears or clears: a pseudo slot with its own corner box, so the mirror never diverges from the panel |
 
@@ -397,13 +397,13 @@ approved mockup ported to PIL at the same geometry.
 | block | what shows | states |
 |---|---|---|
 | time | the render time floored to 15 minutes ("6:45" with a small "PM"), weekday pill, date | none (the frame's clock) |
-| weather | icon from the description, temperature, condition, High and Low | sky tint body (clear, cloud, rain); no night look (no daylight flag in the value) |
+| weather | icon from the description, temperature, condition, High and Low | sky tint body (clear, cloud, rain); from sunset to sunrise a clear sky draws a crescent moon with two stars and partly cloudy a moon behind a cloud, every other kind keeps its icon; no sunrise or sunset reads as day |
 | temp | thermometer, whole degrees, target pill | mercury red heating, blue cooling, black holding; no target hides the pill |
 | garage | house front with the door, state word, one line | open is a yellow tile, an obstruction a red one; lockout and no link replace the line |
 | litter | cat head, state word, drawer bar, litter bar, online dot | drawer bar yellow from 90 percent or drawer full; litter bar yellow under 20; red dot and "Offline" when offline |
 | calendar (large, wide) | all-day strip, the events the slot lists (3 wide, 6 large), each with a 12 hour time and a small AM or PM ("1:30 PM", "8:15 AM"), "Tmrw" for a later local day (also on the wide slot), calendar color dot, ellipsized title | first row inverse; red "Now" chip for a running event, yellow "Soon" chip within 10 minutes; hollow dot for a stale calendar; "No events"; with no calendar linked yet (the hub sends `as_of` null and `calendars: []`) the tile is live, not stale: normal "Today" header and the body "No calendars yet", on the wide slot too |
 | printer | progress ring, state word, time left or how long ago, layers glyph | printing blue, paused yellow, finished green check, failed a red tile, idle empty ring, offline ("Offline", "No link") |
-| claude | Claude orange header band (title on a flat black chip) over a white body, two gauges (5 hours, Week) with percent used and reset time | green under 70, yellow from 70, red from 90; "No data" per gauge; dials in large and wide, bars in small |
+| claude | Claude orange header band (title white with a solid black outline) over a white body, two gauges (5 hours, Week) with percent used and reset time | green under 70, yellow from 70, red from 90; "No data" per gauge; dials in large and wide, bars in small |
 
 A renderer reads only its shown value (`boards/shown.py`) and the stale flag, so
 two documents with equal shown values draw identical pixels (a test per block).
@@ -479,8 +479,7 @@ tile and nothing else.
 **Deferred mockup items.** Tracked follow-up, not built: each needs one bucketed
 field in its reducer so the equal-value, equal-pixel rule holds. Garage "for 3 h"
 (the door `since` through `age_bucket`, as the printer does), litter "last visit"
-(the same bucket), weather feels-like (a whole degree) and the night look (a
-day or night flag that flips twice a day), and the calendar day bar (it needs event
+(the same bucket), weather feels-like (a whole degree) and the calendar day bar (it needs event
 ends and a now line, so the clock would drive it). Calendar name chips wait for the
 hub to send names (it sends an id and a color only). Each is a reducer change, so
 each costs one full redraw after an upgrade.
