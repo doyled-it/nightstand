@@ -27,7 +27,8 @@ into its key, and nothing here logs a value.
 | claude   | a gauge (five_hour, weekly) moves a whole percent or its reset       |
 |          | changes by a minute (the planner paces the redraws)                  |
 | temp     | the indoor temperature (whole degrees), target or mode changes       |
-| weather  | the forecast's current temperature, description, high or low changes |
+| weather  | the forecast's current temperature, description, high or low changes, |
+|          | or the sky passes sunset or sunrise (night flag)                      |
 | time     | the render time passes a quarter hour                                |
 """
 
@@ -174,16 +175,31 @@ def _weather(
 ) -> ShownValue:
     if forecast is None or forecast_at is None:
         return stale_value(None)
+    stale = now - forecast_at > WEATHER_STALE_AFTER
+    # A stale tile keeps the sky it had at the last good fetch.
+    night = _is_night(forecast, forecast_at if stale else now)
     live = (
         "weather",
         forecast.now_temp,
         forecast.description,
         forecast.high,
         forecast.low,
+        night,
     )
-    if now - forecast_at > WEATHER_STALE_AFTER:
+    if stale:
         return stale_value(forecast_at, live)
     return live
+
+
+def _is_night(forecast: Forecast, when: datetime) -> bool:
+    """True from today's sunset until sunrise. Without both times it reads day."""
+    rise, sunset = forecast.sunrise, forecast.sunset
+    if rise is None or sunset is None:
+        return False
+    try:
+        return when < rise or when >= sunset
+    except TypeError:  # a naive time against an aware one
+        return False
 
 
 # --- calendar -----------------------------------------------------------------

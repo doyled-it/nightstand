@@ -2,8 +2,8 @@
 
 Reads the shown value ``("claude", five_hour, weekly)`` where each gauge is
 ``(exact percent, reset minute)`` or ``None`` ("No data"). The band is the Claude
-orange (dithered), its title a flat black chip so it never sits on the dither
-as text; the body is the white paper, so every text is black on a flat ink.
+orange (dithered), its title white with a solid black outline so it reads on the
+dither; the body is the white paper, so every text is black on a flat ink.
 Gauge ramp: green under 70 percent used, yellow from 70, red from 90.
 """
 
@@ -21,7 +21,7 @@ _DAYS = ("Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun")
 
 
 #: How the band title is drawn (see ``Look.title``).
-TITLE_STYLE = "chip"
+TITLE_STYLE = "outline"
 
 
 def look(view, slot, context) -> Look:

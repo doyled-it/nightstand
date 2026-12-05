@@ -39,9 +39,9 @@ class Look:
     band: RGB | None = None
     plate: bool = False
     meta: str | None = None
-    #: How the band title is drawn on a tinted band: "plain" (black text),
-    #: "outline" (white text with a solid black outline) or "chip" (white text on
-    #: a black rounded chip). The dither would make plain text muddy.
+    #: How the band title is drawn on a tinted band: "plain" (black text) or
+    #: "outline" (white text with a solid black outline, which reads on the
+    #: dither where plain text goes muddy).
     title: str = "plain"
 
 
@@ -225,15 +225,68 @@ def sun(p: Pen, cx, cy, s, col=Y) -> None:
         p.circle(*p1, max(1, int(s * 0.027)), fill=K)
 
 
-def weather_icon(p: Pen, kind: str, cx, cy, s) -> None:
-    """kind: clear, partly, cloud, rain, storm, snow, fog."""
+def moon(p: Pen, cx, cy, s, col=Y, stars=True, tilt=-38) -> None:
+    """A crescent in the sun's drawn style: yellow fill, black outline, two stars.
+
+    The crescent is the big disc minus an offset disc, built as one polygon (the
+    outer arc, then the inner arc back) so it needs no sky color to cut with.
+    """
+    big = 0.3 * s
+    small = 0.82 * big
+    ux, uy = math.cos(math.radians(tilt)), math.sin(math.radians(tilt))
+    dist = 0.5 * big
+    c1x, c1y = cx + ux * dist, cy + uy * dist
+    a = (big * big - small * small + dist * dist) / (2 * dist)
+    h = math.sqrt(max(0.0, big * big - a * a))
+    bx, by = cx + ux * a, cy + uy * a
+    p_a = (bx - uy * h, by + ux * h)
+    p_b = (bx + uy * h, by - ux * h)
+
+    def arc(centre, radius, start, end, through) -> list[tuple[float, float]]:
+        t0 = math.atan2(start[1] - centre[1], start[0] - centre[0])
+        t1 = math.atan2(end[1] - centre[1], end[0] - centre[0])
+        tm = math.atan2(through[1], through[0])
+        sweep = (t1 - t0) % math.tau
+        if (tm - t0) % math.tau > sweep:
+            sweep -= math.tau
+        n = 40
+        return [
+            (
+                centre[0] + math.cos(t0 + sweep * i / n) * radius,
+                centre[1] + math.sin(t0 + sweep * i / n) * radius,
+            )
+            for i in range(n + 1)
+        ]
+
+    away = (-ux, -uy)
+    pts = arc((cx, cy), big, p_a, p_b, away) + arc(
+        (c1x, c1y), small, p_b, p_a, away
+    )
+    p.d.polygon(pts, fill=col, outline=K, width=3)
+    if stars:
+        for sx, sy, sr in ((0.30, -0.26, 0.07), (0.44, 0.02, 0.05)):
+            x, y, r = cx + sx * s, cy + sy * s, sr * s
+            w = max(2, int(s * 0.03))
+            p.d.line([(x - r, y), (x + r, y)], fill=K, width=w)
+            p.d.line([(x, y - r), (x, y + r)], fill=K, width=w)
+
+
+def weather_icon(p: Pen, kind: str, cx, cy, s, night: bool = False) -> None:
+    """kind: clear, partly, cloud, rain, storm, snow, fog.
+
+    ``night`` swaps the sun of a clear or partly cloudy sky for the moon; every
+    other kind is drawn the same by day and night.
+    """
     lw = max(3, int(s * 0.055))
     grey, pale = T("cloud_grey"), T("cloud_pale")
     d = p.d
     if kind == "clear":
-        sun(p, cx, cy, s)
+        moon(p, cx, cy, s) if night else sun(p, cx, cy, s)
     elif kind == "partly":
-        sun(p, cx + 0.13 * s, cy - 0.14 * s, s * 0.8)
+        if night:
+            moon(p, cx + 0.14 * s, cy - 0.17 * s, s * 0.9, stars=False, tilt=142)
+        else:
+            sun(p, cx + 0.13 * s, cy - 0.14 * s, s * 0.8)
         cloud(p, cx - 0.04 * s, cy + 0.12 * s, 0.8 * s, W)
     elif kind == "rain":
         cloud(p, cx, cy - 0.14 * s, 0.86 * s, grey)

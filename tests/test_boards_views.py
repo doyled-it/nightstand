@@ -126,7 +126,7 @@ def test_build_views_pins_the_shown_values_and_views_of_a_fixed_board():
         small_board(), NOW, LA, small_data(), forecast(), NOW
     )
     assert values == {
-        0: ("weather", 41, "Light rain", 46, 38),
+        0: ("weather", 41, "Light rain", 46, 38, False),
         1: ("garage", "closed", False, False, True),
         2: ("printer", "printing", 30, 165, None, True, None, False),
         3: ("time", "2026-11-30", 9, 30),

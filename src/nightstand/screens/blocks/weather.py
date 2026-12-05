@@ -1,10 +1,10 @@
 """The weather block: icon, temperature, the condition, High and Low.
 
-Reads the shown value ``("weather", now_temp, description, high, low)`` only.
-The tile body is a sky tint chosen from the description (clear, cloud, rain).
-There is no night variant: the shown value carries no daylight flag, and a look
-that changed with the clock alone would draw pixels the redraw planner never
-schedules.
+Reads the shown value ``("weather", now_temp, description, high, low, night)``
+only. The tile body is a sky tint chosen from the description (clear, cloud,
+rain). ``night`` is True from sunset to sunrise and swaps the sun for the moon on
+a clear or partly cloudy sky. It is in the shown value, so the planner redraws
+the tile at dusk and dawn and the clock alone never changes pixels.
 """
 
 from __future__ import annotations
@@ -62,11 +62,12 @@ def render(draw, tile, view, context) -> None:
     now, desc = field(view.value, 1), field(view.value, 2)
     high, low = _deg(field(view.value, 3)), _deg(field(view.value, 4))
     kind = kind_of(desc)
+    night = field(view.value, 5) is True
     label = desc if isinstance(desc, str) and desc else "Weather"
     num = _deg(now)
     if wide(tile):
         s = min(ih * 1.0, iw * 0.26)
-        weather_icon(p, kind, ix + s / 2 + 4, iy + ih / 2, s * 0.92)
+        weather_icon(p, kind, ix + s / 2 + 4, iy + ih / 2, s * 0.92, night)
         tx = ix + s + 20
         rich = iw > 500
         tf = p.fit(
@@ -98,7 +99,7 @@ def render(draw, tile, view, context) -> None:
     tall = ih > 150
     s = min(iw * (0.5 if tall else 0.42), ih * (0.46 if tall else 0.9))
     icx, icy = ix + s / 2, iy + s / 2 + (0 if tall else (ih - s) / 2)
-    weather_icon(p, kind, icx, icy, s * 0.95)
+    weather_icon(p, kind, icx, icy, s * 0.95, night)
     tx = ix + s + 10
     tf = p.fit(num, "black", ix + iw - tx, s * 0.62)
     p.top(tx, iy + (s - cap(tf.size)) / 2 - (4 if tall else 0), num, tf, ink)
